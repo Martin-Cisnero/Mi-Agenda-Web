@@ -5,6 +5,8 @@
     <meta name="viewport" content="width=device-width, initial-scale=1.0">
     <title>Mi Agenda Personal</title>
     <link rel="stylesheet" href="styles.css">
+    <link rel="manifest" href="manifest.json">
+    <meta name="theme-color" content="#2563eb">
 </head>
 <body>
     <!-- Barra Superior -->
@@ -26,6 +28,7 @@
         <nav id="nav-actions" class="nav-actions">
             <span id="user-greeting" class="badge-user">Hola, Usuario</span>
             <button id="btn-theme" class="btn-icon" title="Cambiar tema">🌓</button>
+            <button id="btn-calendar" class="btn-secondary">📆 Calendario</button>
             <button id="btn-settings" class="btn-secondary">⚙️ Auto-borrado</button>
             <button id="btn-logout" class="btn-danger-outline">Salir</button>
         </nav>
@@ -43,6 +46,29 @@
                 </button>
             </div>
             <button id="btn-new-event" class="btn-primary">+ Nuevo Evento</button>
+        </section>
+
+        <!-- Barra de búsqueda y filtros -->
+        <section class="filters-bar" aria-label="Buscar y filtrar eventos">
+            <div class="search-box">
+                <input
+                    type="search"
+                    id="search-input"
+                    placeholder="🔍 Buscar por título o descripción..."
+                    aria-label="Buscar eventos"
+                >
+            </div>
+            <div class="filter-controls">
+                <select id="date-filter" aria-label="Filtrar por fecha">
+                    <option value="todos">Todos los períodos</option>
+                    <option value="hoy">Hoy</option>
+                    <option value="semana">Próximos / últimos 7 días</option>
+                    <option value="mes">Este mes</option>
+                </select>
+                <button type="button" id="btn-clear-filters" class="btn-secondary btn-sm hidden">
+                    Limpiar filtros
+                </button>
+            </div>
         </section>
 
         <!-- Aviso de configuración actual -->
@@ -66,12 +92,31 @@
             <form id="form-event">
                 <div class="form-group">
                     <label for="event-title">Título del evento *</label>
-                    <input type="text" id="event-title" placeholder="Ej: Turno dentista, Reunión..." required>
+                    <input type="text" id="event-title" placeholder="Ej: Turno dentista, Cumpleaños, Pago..." required>
                 </div>
+
+                <div class="form-group checkbox-group">
+                    <label class="checkbox-label" for="event-all-day">
+                        <input type="checkbox" id="event-all-day">
+                        <span>☀️ Todo el día (sin horario específico)</span>
+                    </label>
+                </div>
+
                 <div class="form-group">
-                    <label for="event-datetime">Fecha y Hora *</label>
+                    <label id="event-date-label" for="event-datetime">Fecha y Hora *</label>
                     <input type="datetime-local" id="event-datetime" required>
                 </div>
+
+                <div class="form-group">
+                    <label for="event-repeat">Repetir evento</label>
+                    <select id="event-repeat">
+                        <option value="ninguna" selected>No se repite</option>
+                        <option value="semanal">Cada semana (mismo día de la semana)</option>
+                        <option value="mensual">Cada mes (misma fecha del mes)</option>
+                        <option value="anual">Cada año (mismo día y mes)</option>
+                    </select>
+                </div>
+
                 <div class="form-group">
                     <label for="event-desc">Notas / Descripción</label>
                     <textarea id="event-desc" rows="3" placeholder="Detalles adicionales (opcional)"></textarea>
@@ -117,7 +162,67 @@
         </div>
     </div>
 
-<!-- Al final del body, agregá una pantalla simple de login y cargá script.js como módulo -->
+    <!-- MODAL: Calendario Mensual y Feriados -->
+    <div id="modal-calendar" class="modal hidden">
+        <div class="modal-content modal-calendar-content">
+            <div class="modal-header">
+                <h2>📆 Calendario Mensual</h2>
+                <button class="close-modal" data-close="modal-calendar">&times;</button>
+            </div>
+
+            <div class="calendar-toolbar">
+                <div class="calendar-nav-btns">
+                    <button type="button" id="cal-prev-month" class="btn-secondary btn-sm" title="Mes anterior">◀</button>
+                    <button type="button" id="cal-today" class="btn-secondary btn-sm">Hoy</button>
+                    <button type="button" id="cal-next-month" class="btn-secondary btn-sm" title="Mes siguiente">▶</button>
+                </div>
+
+                <div class="calendar-selectors">
+                    <select id="cal-select-month" aria-label="Seleccionar mes">
+                        <option value="0">Enero</option>
+                        <option value="1">Febrero</option>
+                        <option value="2">Marzo</option>
+                        <option value="3">Abril</option>
+                        <option value="4">Mayo</option>
+                        <option value="5">Junio</option>
+                        <option value="6">Julio</option>
+                        <option value="7">Agosto</option>
+                        <option value="8">Septiembre</option>
+                        <option value="9">Octubre</option>
+                        <option value="10">Noviembre</option>
+                        <option value="11">Diciembre</option>
+                    </select>
+                    <select id="cal-select-year" aria-label="Seleccionar año"></select>
+                </div>
+            </div>
+
+            <div class="calendar-legend">
+                <span><i class="legend-dot dot-today"></i> Hoy</span>
+                <span><i class="legend-dot dot-holiday"></i> Feriado</span>
+                <span><i class="legend-dot dot-event"></i> Con eventos</span>
+            </div>
+
+            <div class="calendar-weekdays">
+                <div>Lun</div>
+                <div>Mar</div>
+                <div>Mié</div>
+                <div>Jue</div>
+                <div>Vie</div>
+                <div>Sáb</div>
+                <div>Dom</div>
+            </div>
+
+            <div id="calendar-grid" class="calendar-grid"></div>
+
+            <!-- Lista de feriados del mes -->
+            <div id="calendar-month-holidays" class="calendar-holidays-box"></div>
+
+            <!-- Detalle del día seleccionado -->
+            <div id="calendar-day-detail" class="calendar-day-detail"></div>
+        </div>
+    </div>
+
+<!-- Pantalla de login -->
 <div id="auth-screen" class="modal">
     <div class="modal-content" style="max-width: 380px;">
         <h2 style="margin-bottom: 1rem;">Iniciar Sesión</h2>
