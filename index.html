@@ -1,0 +1,143 @@
+<!DOCTYPE html>
+<html lang="es" data-theme="light">
+<head>
+    <meta charset="UTF-8">
+    <meta name="viewport" content="width=device-width, initial-scale=1.0">
+    <title>Mi Agenda Personal</title>
+    <link rel="stylesheet" href="styles.css">
+</head>
+<body>
+    <!-- Barra Superior -->
+    <header class="navbar">
+        <div class="nav-brand">
+            <!-- NOTA: Reemplazá 'logo.png' por el nombre del archivo de tu logo -->
+            <img src="Logo-Agenda.png" alt="Logo Mi Agenda" class="nav-logo">
+            <h1>Mi Agenda</h1>
+        </div>
+
+        <!-- Botón de Hamburguesa para Móviles -->
+        <button id="btn-menu" class="btn-menu" aria-label="Abrir menú">
+            <span></span>
+            <span></span>
+            <span></span>
+        </button>
+
+        <!-- Contenedor de acciones (Se convierte en menú lateral en móviles) -->
+        <nav id="nav-actions" class="nav-actions">
+            <span id="user-greeting" class="badge-user">Hola, Usuario</span>
+            <button id="btn-theme" class="btn-icon" title="Cambiar tema">🌓</button>
+            <button id="btn-settings" class="btn-secondary">⚙️ Auto-borrado</button>
+            <button id="btn-logout" class="btn-danger-outline">Salir</button>
+        </nav>
+    </header>
+
+    <main class="container">
+        <!-- Barra de acciones y estado de limpieza -->
+        <section class="top-controls">
+            <div class="tabs">
+                <button class="tab-btn active" data-tab="futuros">
+                    📅 Próximos (<span id="count-futuros">0</span>)
+                </button>
+                <button class="tab-btn" data-tab="historial">
+                    🗄️ Historial (<span id="count-historial">0</span>)
+                </button>
+            </div>
+            <button id="btn-new-event" class="btn-primary">+ Nuevo Evento</button>
+        </section>
+
+        <!-- Aviso de configuración actual -->
+        <div class="info-banner" id="cleanup-status">
+            Limpieza automática del historial: <strong>Mensual</strong>
+        </div>
+
+        <!-- Lista de Eventos -->
+        <section id="events-container" class="events-grid">
+            <!-- Las tarjetas se inyectan desde JS -->
+        </section>
+    </main>
+
+    <!-- MODAL: Nuevo / Editar Evento -->
+    <div id="modal-event" class="modal hidden">
+        <div class="modal-content">
+            <div class="modal-header">
+                <h2 id="modal-event-title">Nuevo Evento</h2>
+                <button class="close-modal" data-close="modal-event">&times;</button>
+            </div>
+            <form id="form-event">
+                <div class="form-group">
+                    <label for="event-title">Título del evento *</label>
+                    <input type="text" id="event-title" placeholder="Ej: Turno dentista, Reunión..." required>
+                </div>
+                <div class="form-group">
+                    <label for="event-datetime">Fecha y Hora *</label>
+                    <input type="datetime-local" id="event-datetime" required>
+                </div>
+                <div class="form-group">
+                    <label for="event-desc">Notas / Descripción</label>
+                    <textarea id="event-desc" rows="3" placeholder="Detalles adicionales (opcional)"></textarea>
+                </div>
+                <div class="modal-footer">
+                    <button type="button" class="btn-secondary" data-close="modal-event">Cancelar</button>
+                    <button type="submit" class="btn-primary">Guardar Evento</button>
+                </div>
+            </form>
+        </div>
+    </div>
+
+    <!-- MODAL: Configuración de Borrado Automático -->
+    <div id="modal-settings" class="modal hidden">
+        <div class="modal-content">
+            <div class="modal-header">
+                <h2>Configuración de Historial</h2>
+                <button class="close-modal" data-close="modal-settings">&times;</button>
+            </div>
+            <form id="form-settings">
+                <p class="text-muted">
+                    Elegí cada cuánto tiempo querés que se eliminen automáticamente los eventos ya pasados de tu historial:
+                </p>
+                <div class="form-group">
+                    <label for="cleanup-freq">Frecuencia de borrado</label>
+                    <select id="cleanup-freq">
+                        <option value="diario">Diario (cada 24 horas)</option>
+                        <option value="semanal">Semanal (cada 7 días)</option>
+                        <option value="mensual" selected>Mensual (cada 30 días)</option>
+                        <option value="trimestral">Trimestral (cada 90 días)</option>
+                        <option value="nunca">Nunca (conservar siempre)</option>
+                    </select>
+                </div>
+                <div class="cleanup-manual-box">
+                    <span>¿Querés vaciar el historial ahora mismo?</span>
+                    <button type="button" id="btn-clean-now" class="btn-danger-outline btn-sm">Limpiar historial ahora</button>
+                </div>
+                <div class="modal-footer">
+                    <button type="button" class="btn-secondary" data-close="modal-settings">Cerrar</button>
+                    <button type="submit" class="btn-primary">Guardar Preferencia</button>
+                </div>
+            </form>
+        </div>
+    </div>
+
+<!-- Al final del body, agregá una pantalla simple de login y cargá script.js como módulo -->
+<div id="auth-screen" class="modal">
+    <div class="modal-content" style="max-width: 380px;">
+        <h2 style="margin-bottom: 1rem;">Iniciar Sesión</h2>
+        <form id="form-login">
+            <div class="form-group">
+                <label for="login-email">Email</label>
+                <input type="email" id="login-email" required>
+            </div>
+            <div class="form-group">
+                <label for="login-pass">Contraseña</label>
+                <input type="password" id="login-pass" required minlength="6">
+            </div>
+            <div class="modal-footer" style="justify-content: space-between;">
+                <button type="button" id="btn-register" class="btn-secondary">Crear cuenta</button>
+                <button type="submit" class="btn-primary">Entrar</button>
+            </div>
+        </form>
+    </div>
+</div>
+
+<script type="module" src="script.js"></script>
+</body>
+</html>
