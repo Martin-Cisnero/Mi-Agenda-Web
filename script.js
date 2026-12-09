@@ -14,31 +14,113 @@ import {
     getDoc,
     setDoc,
     addDoc,
+    updateDoc,
     deleteDoc,
     writeBatch
 } from "https://www.gstatic.com/firebasejs/11.0.2/firebase-firestore.js";
+import {
+    getMessaging,
+    getToken,
+    onMessage
+} from "https://www.gstatic.com/firebasejs/11.0.2/firebase-messaging.js";
 
-// 1. Configuración de Firebase (copiá los valores exactos desde Configuración del proyecto > Tus apps)
+// 1. Configuración de Firebase
 const firebaseConfig = {
-  apiKey: "AIzaSyB9j60uhx3psV0QlY67BUr4gIAih2CErvQ",
-  authDomain: "mi-agenda-web-15df7.firebaseapp.com",
-  projectId: "mi-agenda-web-15df7",
-  storageBucket: "mi-agenda-web-15df7.firebasestorage.app",
-  messagingSenderId: "890729753432",
-  appId: "1:890729753432:web:fdd0b1655d580bdfd0132d"
+    apiKey: "AIzaSyB9j60uhx3psV0QlY67BUr4gIAih2CErvQ",
+    authDomain: "mi-agenda-web-15df7.firebaseapp.com",
+    projectId: "mi-agenda-web-15df7",
+    storageBucket: "mi-agenda-web-15df7.firebasestorage.app",
+    messagingSenderId: "890729753432",
+    appId: "1:890729753432:web:fdd0b1655d580bdfd0132d"
 };
 
 const app = initializeApp(firebaseConfig);
 const auth = getAuth(app);
 const db = getFirestore(app);
 
+const NOTIF_STORAGE_KEY = 'mi_agenda_notif_enviadas_v1';
+const NOTIF_PREFS_LOCAL_KEY = 'mi_agenda_notif_prefs_v1';
+
+// Hitos solicitados para eventos cercanos: 5 días, 48hs, 24hs y 12hs antes
+const HITOS_EVENTO_CERCANO = [
+    { id: '5d', etiqueta: '5 días', msAntes: 5 * 24 * 60 * 60 * 1000 },
+    { id: '48h', etiqueta: '48 horas', msAntes: 48 * 60 * 60 * 1000 },
+    { id: '24h', etiqueta: '24 horas', msAntes: 24 * 60 * 60 * 1000 },
+    { id: '12h', etiqueta: '12 horas', msAntes: 12 * 60 * 60 * 1000 }
+];
+
 let usuarioActual = null;
 let eventos = [];
 let configUsuario = {
     frecuencia_borrado: 'mensual',
-    ultima_limpieza: new Date().toISOString()
+    ultima_limpieza: new Date().toISOString(),
+    notificaciones: {
+        eventos_cercanos: true,
+        feriados: true,
+        recordatorio_diario: true,
+        hora_diario: '09:00'
+    }
 };
 let tabActual = 'futuros'; // 'futuros' | 'historial'
+let eventoEditandoId = null;
+let textoBusqueda = '';
+let filtroFecha = 'todos'; // 'todos' | 'hoy' | 'semana' | 'mes'
+let filtroCategoria = 'todas'; // 'todas' | 'general' | 'trabajo' | 'personal' | 'salud' | 'pagos' | 'cumpleanos'
+let intervaloNotificaciones = null;
+
+// Estado del Calendario y Feriados
+const hoyInit = new Date();
+let calAnio = hoyInit.getFullYear();
+let calMes = hoyInit.getMonth(); // 0 - 11
+let calFechaSeleccionada = formatearClaveFecha(hoyInit); // "YYYY-MM-DD"
+const cacheFeriadosPorAnio = {};
+
+//Notificaciones push
+const VAPID_KEY = 'BLiiikDrudP8vrO1IkM13p6FYCP29gPc8ClWRsL4RA3ExFgfyeF9DGdUR1ok4le8G-dx8KneXRa_99Ip_mVbvJ8';
+let messagingInstance = null;
+
+function obtenerMessaging() {
+    if (!messagingInstance && 'Notification' in window && 'serviceWorker' in navigator) {
+        messagingInstance = getMessaging(app);
+
+        onMessage(messagingInstance, (payload) => {
+            const titulo = payload.notification?.title || payload.data?.title || 'Mi Agenda';
+            const cuerpo = payload.notification?.body || payload.data?.body || '';
+            dispararNotificacionSistema(titulo, cuerpo, payload.data?.tag || `fg-${Date.now()}`);
+        });
+    }
+    return messagingInstance;
+}
+
+async function registrarTokenPushEnFirestore() {
+    if (!usuarioActual) return null;
+    const estadoPermiso = await solicitarPermisoNotificaciones();
+    if (estadoPermiso !== 'granted') return null;
+
+    const swReg = await navigator.serviceWorker.register('./sw.js');
+    const msg = obtenerMessaging();
+    if (!msg) return null;
+
+    const token = await getToken(msg, {
+        vapidKey: VAPID_KEY,
+        serviceWorkerRegistration: swReg
+    });
+
+    if (token) {
+        const tokenDocId = btoa(token).replace(/[^a-zA-Z0-9]/g, '').slice(0, 40);
+        await setDoc(
+            doc(db, 'usuarios', usuarioActual.uid, 'tokens', tokenDocId),
+            {
+                token,
+                plataforma: 'web-pwa',
+                actualizado_en: new Date().toISOString()
+            },
+            { merge: true }
+        );
+    }
+
+    return token;
+}
 
 // Referencias al DOM
 const eventsContainer = document.getElementById('events-container');
@@ -47,12 +129,40 @@ const countHistorial = document.getElementById('count-historial');
 const cleanupStatus = document.getElementById('cleanup-status');
 const authScreen = document.getElementById('auth-screen');
 const userGreeting = document.getElementById('user-greeting');
+const searchInput = document.getElementById('search-input');
+const dateFilter = document.getElementById('date-filter');
+const btnClearFilters = document.getElementById('btn-clear-filters');
+const eventAllDayCheckbox = document.getElementById('event-all-day');
+const eventDateLabel = document.getElementById('event-date-label');
+const eventDateInput = document.getElementById('event-datetime');
+const eventRepeatSelect = document.getElementById('event-repeat');
+const categoryFilter = document.getElementById('category-filter');
+const eventCategorySelect = document.getElementById('event-category');
+
+const notifCercanosCheckbox = document.getElementById('notif-cercanos');
+const notifFeriadosCheckbox = document.getElementById('notif-feriados');
+const notifDiarioCheckbox = document.getElementById('notif-diario');
+const notifDiarioHoraInput = document.getElementById('notif-diario-hora');
+const notifPermissionBadge = document.getElementById('notif-permission-badge');
+
+// App Web Android
+if ('serviceWorker' in navigator) {
+    window.addEventListener('load', () => {
+        navigator.serviceWorker.register('./sw.js')
+            .catch(err => console.error('Error al registrar Service Worker:', err));
+    });
+}
 
 // Inicialización
 document.addEventListener('DOMContentLoaded', () => {
+    cargarPreferenciasNotifLocal();
     aplicarTemaGuardado();
+    inicializarSelectAniosCalendario();
+    configurarCampoFechaTodoElDia(false);
+    sincronizarFormularioNotificaciones();
     inicializarEventosUI();
     inicializarAuth();
+    iniciarMotorNotificaciones();
 });
 
 // 2. Autenticación y registro de usuarios
@@ -158,26 +268,51 @@ async function cargarDatosNube() {
         const configRef = doc(db, 'usuarios', uid, 'config', 'preferencias');
         const configSnap = await getDoc(configRef);
         if (configSnap.exists()) {
+            const dataConfig = configSnap.data();
             configUsuario = {
                 frecuencia_borrado: 'mensual',
                 ultima_limpieza: new Date().toISOString(),
-                ...configSnap.data()
+                ...dataConfig,
+                notificaciones: {
+                    eventos_cercanos: true,
+                    feriados: true,
+                    recordatorio_diario: true,
+                    hora_diario: '09:00',
+                    ...(dataConfig.notificaciones || {})
+                }
             };
         } else {
             configUsuario = {
                 frecuencia_borrado: 'mensual',
-                ultima_limpieza: new Date().toISOString()
+                ultima_limpieza: new Date().toISOString(),
+                notificaciones: {
+                    eventos_cercanos: true,
+                    feriados: true,
+                    recordatorio_diario: true,
+                    hora_diario: '09:00'
+                }
             };
             await setDoc(configRef, configUsuario);
         }
 
+        guardarPreferenciasNotifLocal(configUsuario.notificaciones);
+        sincronizarFormularioNotificaciones();
+
         const eventosRef = collection(db, 'usuarios', uid, 'eventos');
         const snap = await getDocs(eventosRef);
-        eventos = snap.docs.map(d => ({ $id: d.id, ...d.data() }));
+        eventos = snap.docs.map(d => ({
+            $id: d.id,
+            todo_el_dia: false,
+            repeticion: 'ninguna',
+            categoria: 'general',
+            fechas_excluidas: [],
+            ...d.data(),
+        }));
 
         await ejecutarLimpiezaAutomatica();
         actualizarBannerConfig();
         renderizarEventos();
+        await evaluarYEnviarNotificaciones();
     } catch (err) {
         console.error('Error al cargar datos de Firestore:', err);
         alert('Error al cargar tus datos desde la nube.');
@@ -185,6 +320,12 @@ async function cargarDatosNube() {
 }
 
 // 4. Lógica de Limpieza Automática y Manual en Firestore
+function esEventoPasadoParaLimpieza(ev, ahoraMs) {
+    const rep = ev.repeticion || 'ninguna';
+    if (rep !== 'ninguna') return false;
+    return obtenerTimestampEvento(ev) < ahoraMs;
+}
+
 async function ejecutarLimpiezaAutomatica() {
     if (!usuarioActual) return;
     const freq = configUsuario.frecuencia_borrado;
@@ -212,7 +353,7 @@ async function borrarHistorialNube() {
     if (!usuarioActual) return;
     const uid = usuarioActual.uid;
     const ahora = Date.now();
-    const pasados = eventos.filter(ev => new Date(ev.fecha_hora).getTime() < ahora);
+    const pasados = eventos.filter(ev => esEventoPasadoParaLimpieza(ev, ahora));
 
     if (pasados.length > 0) {
         const batch = writeBatch(db);
@@ -220,61 +361,358 @@ async function borrarHistorialNube() {
             batch.delete(doc(db, 'usuarios', uid, 'eventos', ev.$id));
         });
         await batch.commit();
-        eventos = eventos.filter(ev => new Date(ev.fecha_hora).getTime() >= ahora);
+        eventos = eventos.filter(ev => !esEventoPasadoParaLimpieza(ev, ahora));
     }
 
     configUsuario.ultima_limpieza = new Date().toISOString();
     await setDoc(doc(db, 'usuarios', uid, 'config', 'preferencias'), configUsuario);
 }
 
-// 5. Renderizado y clasificación (Próximos vs Historial)
+// 5. Helpers de Todo el Día, Repetición y Fechas
+function etiquetaRepeticion(rep) {
+    const mapa = {
+        semanal: '🔁 Cada semana',
+        mensual: '🔁 Cada mes',
+        anual: '🔁 Cada año'
+    };
+    return mapa[rep] || '';
+}
+
+function obtenerFechaLocalDeEvento(ev) {
+    if (ev.todo_el_dia && ev.fecha_dia) {
+        const [y, m, d] = ev.fecha_dia.split('-').map(Number);
+        return new Date(y, m - 1, d, 0, 0, 0, 0);
+    }
+    return new Date(ev.fecha_hora);
+}
+
+function obtenerTimestampEvento(ev) {
+    if (ev.todo_el_dia) {
+        const fechaBase = obtenerFechaLocalDeEvento(ev);
+        return new Date(fechaBase.getFullYear(), fechaBase.getMonth(), fechaBase.getDate(), 23, 59, 59, 999).getTime();
+    }
+    return new Date(ev.fecha_hora).getTime();
+}
+
+function obtenerTimestampObjetivoNotificacion(instancia) {
+    if (instancia.todo_el_dia) {
+        const f = obtenerFechaLocalDeEvento(instancia);
+        return new Date(f.getFullYear(), f.getMonth(), f.getDate(), 9, 0, 0, 0).getTime();
+    }
+    return new Date(instancia.fecha_hora).getTime();
+}
+
+function construirFechaEnMes(anio, mes, diaDeseado, horas = 0, minutos = 0) {
+    const ultimoDiaMes = new Date(anio, mes + 1, 0).getDate();
+    const diaAjustado = Math.min(diaDeseado, ultimoDiaMes);
+    return new Date(anio, mes, diaAjustado, horas, minutos, 0, 0);
+}
+
+/**
+ * Expande un evento (normal o repetitivo) en instancias dentro de un rango de fechas [rangoInicioMs, rangoFinMs]
+ */
+function expandirEventoEnRango(ev, rangoInicioMs, rangoFinMs) {
+    const rep = ev.repeticion || 'ninguna';
+    const baseDate = obtenerFechaLocalDeEvento(ev);
+    const excluidas = new Set(ev.fechas_excluidas || []);
+
+    if (rep === 'ninguna') {
+        const ts = obtenerTimestampEvento(ev);
+        if (ts >= rangoInicioMs && ts <= rangoFinMs) {
+            return [{
+                ...ev,
+                eventoIdOriginal: ev.$id,
+                fechaInstancia: baseDate,
+                claveFechaInstancia: formatearClaveFecha(baseDate),
+                esRepeticion: false
+            }];
+        }
+        return [];
+    }
+
+    const instancias = [];
+    const baseStartOfDay = new Date(baseDate.getFullYear(), baseDate.getMonth(), baseDate.getDate()).getTime();
+    const inicioCursor = new Date(Math.max(rangoInicioMs, baseStartOfDay));
+
+    if (rep === 'semanal') {
+        const diaSemanaObjetivo = baseDate.getDay();
+        const cursor = new Date(inicioCursor.getFullYear(), inicioCursor.getMonth(), inicioCursor.getDate(), baseDate.getHours(), baseDate.getMinutes());
+        const diffDias = (diaSemanaObjetivo - cursor.getDay() + 7) % 7;
+        cursor.setDate(cursor.getDate() + diffDias);
+
+        while (cursor.getTime() <= rangoFinMs) {
+            const clave = formatearClaveFecha(cursor);
+            if (!excluidas.has(clave) && cursor.getTime() >= baseStartOfDay) {
+                const fechaInst = new Date(cursor.getTime());
+                const fechaHoraIso = ev.todo_el_dia
+                    ? new Date(fechaInst.getFullYear(), fechaInst.getMonth(), fechaInst.getDate(), 0, 0, 0).toISOString()
+                    : fechaInst.toISOString();
+
+                instancias.push({
+                    ...ev,
+                    eventoIdOriginal: ev.$id,
+                    fecha_hora: fechaHoraIso,
+                    fecha_dia: clave,
+                    fechaInstancia: fechaInst,
+                    claveFechaInstancia: clave,
+                    esRepeticion: clave !== formatearClaveFecha(baseDate)
+                });
+            }
+            cursor.setDate(cursor.getDate() + 7);
+        }
+        return instancias;
+    }
+
+    if (rep === 'mensual') {
+        const diaObjetivo = baseDate.getDate();
+        let anio = inicioCursor.getFullYear();
+        let mes = inicioCursor.getMonth();
+        const finDate = new Date(rangoFinMs);
+
+        while (anio < finDate.getFullYear() || (anio === finDate.getFullYear() && mes <= finDate.getMonth())) {
+            const fechaInst = construirFechaEnMes(anio, mes, diaObjetivo, baseDate.getHours(), baseDate.getMinutes());
+            const finDiaInst = new Date(fechaInst.getFullYear(), fechaInst.getMonth(), fechaInst.getDate(), 23, 59, 59, 999).getTime();
+            const clave = formatearClaveFecha(fechaInst);
+
+            if (finDiaInst >= rangoInicioMs && fechaInst.getTime() <= rangoFinMs && finDiaInst >= baseStartOfDay && !excluidas.has(clave)) {
+                instancias.push({
+                    ...ev,
+                    eventoIdOriginal: ev.$id,
+                    fecha_hora: ev.todo_el_dia
+                        ? new Date(fechaInst.getFullYear(), fechaInst.getMonth(), fechaInst.getDate(), 0, 0, 0).toISOString()
+                        : fechaInst.toISOString(),
+                    fecha_dia: clave,
+                    fechaInstancia: fechaInst,
+                    claveFechaInstancia: clave,
+                    esRepeticion: clave !== formatearClaveFecha(baseDate)
+                });
+            }
+
+            mes++;
+            if (mes > 11) {
+                mes = 0;
+                anio++;
+            }
+        }
+        return instancias;
+    }
+
+    if (rep === 'anual') {
+        const mesObjetivo = baseDate.getMonth();
+        const diaObjetivo = baseDate.getDate();
+        const inicioAnio = inicioCursor.getFullYear();
+        const finAnio = new Date(rangoFinMs).getFullYear();
+
+        for (let anio = inicioAnio; anio <= finAnio; anio++) {
+            const fechaInst = construirFechaEnMes(anio, mesObjetivo, diaObjetivo, baseDate.getHours(), baseDate.getMinutes());
+            const finDiaInst = new Date(fechaInst.getFullYear(), fechaInst.getMonth(), fechaInst.getDate(), 23, 59, 59, 999).getTime();
+            const clave = formatearClaveFecha(fechaInst);
+
+            if (finDiaInst >= rangoInicioMs && fechaInst.getTime() <= rangoFinMs && finDiaInst >= baseStartOfDay && !excluidas.has(clave)) {
+                instancias.push({
+                    ...ev,
+                    eventoIdOriginal: ev.$id,
+                    fecha_hora: ev.todo_el_dia
+                        ? new Date(fechaInst.getFullYear(), fechaInst.getMonth(), fechaInst.getDate(), 0, 0, 0).toISOString()
+                        : fechaInst.toISOString(),
+                    fecha_dia: clave,
+                    fechaInstancia: fechaInst,
+                    claveFechaInstancia: clave,
+                    esRepeticion: clave !== formatearClaveFecha(baseDate)
+                });
+            }
+        }
+        return instancias;
+    }
+
+    return [];
+}
+
+function obtenerInstanciasParaTab(esFuturo, ahoraDate) {
+    const ahoraMs = ahoraDate.getTime();
+    const unAnioMs = 365 * 24 * 60 * 60 * 1000;
+    const rangoInicio = esFuturo ? ahoraMs - 86400000 : ahoraMs - unAnioMs;
+    const rangoFin = esFuturo ? ahoraMs + unAnioMs : ahoraMs;
+
+    const todas = [];
+    eventos.forEach(ev => {
+        const expandidas = expandirEventoEnRango(ev, rangoInicio, rangoFin);
+        expandidas.forEach(inst => {
+            const ts = obtenerTimestampEvento(inst);
+            if (esFuturo && ts >= ahoraMs) {
+                todas.push(inst);
+            } else if (!esFuturo && ts < ahoraMs) {
+                todas.push(inst);
+            }
+        });
+    });
+
+    return todas.sort((a, b) =>
+        esFuturo
+            ? new Date(a.fecha_hora) - new Date(b.fecha_hora)
+            : new Date(b.fecha_hora) - new Date(a.fecha_hora)
+    );
+}
+
+// 6. Búsqueda, Filtros y Renderizado de Tarjetas
+function normalizarTexto(texto = '') {
+    return texto
+        .toLowerCase()
+        .normalize('NFD')
+        .replace(/[\u0300-\u036f]/g, '');
+}
+
+function coincideFiltroFecha(ev, esFuturo, ahoraDate) {
+    if (filtroFecha === 'todos') return true;
+
+    const fechaEv = obtenerFechaLocalDeEvento(ev);
+    const inicioHoy = new Date(ahoraDate.getFullYear(), ahoraDate.getMonth(), ahoraDate.getDate());
+    const finHoy = new Date(ahoraDate.getFullYear(), ahoraDate.getMonth(), ahoraDate.getDate(), 23, 59, 59, 999);
+
+    if (filtroFecha === 'hoy') {
+        return fechaEv >= inicioHoy && fechaEv <= finHoy;
+    }
+
+    if (filtroFecha === 'semana') {
+        const sieteDiasMs = 7 * 24 * 60 * 60 * 1000;
+        if (esFuturo) {
+            return fechaEv.getTime() >= ahoraDate.getTime() && fechaEv.getTime() <= ahoraDate.getTime() + sieteDiasMs;
+        } else {
+            return fechaEv.getTime() <= ahoraDate.getTime() && fechaEv.getTime() >= ahoraDate.getTime() - sieteDiasMs;
+        }
+    }
+
+    if (filtroFecha === 'mes') {
+        return (
+            fechaEv.getFullYear() === ahoraDate.getFullYear() &&
+            fechaEv.getMonth() === ahoraDate.getMonth()
+        );
+    }
+
+    return true;
+}
+
+const CATEGORIAS_EVENTO = {
+    general: { etiqueta: 'General', clase: 'cat-general' },
+    trabajo: { etiqueta: 'Trabajo', clase: 'cat-trabajo' },
+    personal: { etiqueta: 'Personal', clase: 'cat-personal' },
+    salud: { etiqueta: 'Salud', clase: 'cat-salud' },
+    pagos: { etiqueta: 'Pagos', clase: 'cat-pagos' },
+    cumpleanos: { etiqueta: 'Cumpleaños', clase: 'cat-cumpleanos' }
+};
+
+function obtenerInfoCategoria(cat) {
+    return CATEGORIAS_EVENTO[cat] || CATEGORIAS_EVENTO.general;
+}
+
+function aplicarFiltros(lista, esFuturo, ahoraDate) {
+    const consulta = normalizarTexto(textoBusqueda.trim());
+
+    return lista.filter(ev => {
+        if (!coincideFiltroFecha(ev, esFuturo, ahoraDate)) return false;
+
+        const catEv = ev.categoria || 'general';
+        if (filtroCategoria !== 'todas' && catEv !== filtroCategoria) return false;
+
+        if (!consulta) return true;
+        const tituloNorm = normalizarTexto(ev.titulo || '');
+        const descNorm = normalizarTexto(ev.descripcion || '');
+        return tituloNorm.includes(consulta) || descNorm.includes(consulta);
+    });
+}
+
+function actualizarVisibilidadBotonLimpiar() {
+    const hayFiltroActivo =
+        textoBusqueda.trim() !== '' ||
+        filtroFecha !== 'todos' ||
+        filtroCategoria !== 'todas';
+    btnClearFilters.classList.toggle('hidden', !hayFiltroActivo);
+}
+
 function renderizarEventos() {
-    const ahora = Date.now();
+    const ahoraDate = new Date();
 
-    const futuros = eventos
-        .filter(ev => new Date(ev.fecha_hora).getTime() >= ahora)
-        .sort((a, b) => new Date(a.fecha_hora) - new Date(b.fecha_hora));
+    const futurosBase = obtenerInstanciasParaTab(true, ahoraDate);
+    const historialBase = obtenerInstanciasParaTab(false, ahoraDate);
 
-    const historial = eventos
-        .filter(ev => new Date(ev.fecha_hora).getTime() < ahora)
-        .sort((a, b) => new Date(b.fecha_hora) - new Date(a.fecha_hora));
+    const esFuturo = tabActual === 'futuros';
+    const listaFiltrada = aplicarFiltros(
+        esFuturo ? futurosBase : historialBase,
+        esFuturo,
+        ahoraDate
+    );
 
-    countFuturos.textContent = futuros.length;
-    countHistorial.textContent = historial.length;
+    countFuturos.textContent = futurosBase.length;
+    countHistorial.textContent = historialBase.length;
+    actualizarVisibilidadBotonLimpiar();
 
-    const listaMostrar = tabActual === 'futuros' ? futuros : historial;
     eventsContainer.innerHTML = '';
 
-    if (listaMostrar.length === 0) {
+    if (listaFiltrada.length === 0) {
+        const hayFiltroActivo =
+            textoBusqueda.trim() !== '' ||
+            filtroFecha !== 'todos' ||
+            filtroCategoria !== 'todas';
+        let mensajeVacio = esFuturo
+            ? 'No tenés eventos próximos agendados.'
+            : 'Tu historial de eventos está vacío.';
+
+        if (hayFiltroActivo) {
+            mensajeVacio = 'No se encontraron eventos con los filtros seleccionados.';
+        }
+
         eventsContainer.innerHTML = `
             <div class="empty-state">
-                <p>${tabActual === 'futuros'
-                    ? 'No tenés eventos próximos agendados.'
-                    : 'Tu historial de eventos está vacío.'}</p>
+                <p>${mensajeVacio}</p>
             </div>
         `;
         return;
     }
 
-    listaMostrar.forEach(ev => {
-        const fechaObj = new Date(ev.fecha_hora);
+    listaFiltrada.forEach(ev => {
+        const fechaObj = obtenerFechaLocalDeEvento(ev);
         const fechaFormateada = fechaObj.toLocaleDateString('es-AR', {
             weekday: 'short', day: '2-digit', month: 'short', year: 'numeric'
         });
-        const horaFormateada = fechaObj.toLocaleTimeString('es-AR', {
-            hour: '2-digit', minute: '2-digit'
-        });
+
+        const horaTexto = ev.todo_el_dia
+            ? '☀️ Todo el día'
+            : `🕒 ${fechaObj.toLocaleTimeString('es-AR', { hour: '2-digit', minute: '2-digit' })} hs`;
+
+        const textoRep = etiquetaRepeticion(ev.repeticion || 'ninguna');
+        const infoCat = obtenerInfoCategoria(ev.categoria || 'general');
+
+        let badgesHTML = '';
+        if (ev.todo_el_dia || textoRep || infoCat) {
+            badgesHTML = `<div class="event-meta-badges">
+                <span class="event-badge event-badge-cat ${infoCat.clase}">${infoCat.etiqueta}</span>
+                ${ev.todo_el_dia ? `<span class="event-badge event-badge-allday">Todo el día</span>` : ''}
+                ${textoRep ? `<span class="event-badge">${textoRep}</span>` : ''}
+            </div>`;
+        }
+
+        const idOriginal = ev.eventoIdOriginal || ev.$id;
+        const claveInst = ev.claveFechaInstancia || formatearClaveFecha(fechaObj);
+
+        // El botón de reagendar se muestra únicamente en Historial (!esFuturo)
+        const botonReagendar = !esFuturo
+            ? `<button class="btn-secondary btn-sm" onclick="reagendarEvento('${idOriginal}', '${claveInst}')" title="Reagendar">🔄</button>`
+            : '';
 
         const card = document.createElement('article');
-        card.className = `event-card ${tabActual === 'historial' ? 'past' : ''}`;
+        card.className = `event-card ${!esFuturo ? 'past' : ''}`;
         card.innerHTML = `
             <div>
-                <div class="event-date">📅 ${fechaFormateada} • 🕒 ${horaFormateada} hs</div>
+                <div class="event-date">📅 ${fechaFormateada} • ${horaTexto}</div>
                 <h3 class="event-title">${escaparHTML(ev.titulo)}</h3>
+                ${badgesHTML}
                 ${ev.descripcion ? `<p class="event-desc">${escaparHTML(ev.descripcion)}</p>` : ''}
             </div>
             <div class="event-actions">
-                <button class="btn-danger-outline btn-sm" onclick="eliminarEvento('${ev.$id}')">Eliminar</button>
+                <button class="btn-secondary btn-sm" onclick="duplicarEvento('${idOriginal}', '${claveInst}')">Duplicar</button>
+                ${botonReagendar}
+                <button class="btn-secondary btn-sm" onclick="prepararEdicionEvento('${idOriginal}', '${claveInst}')" title="Editar">✏️</button>
+                <button class="btn-danger-outline btn-sm" onclick="eliminarEvento('${idOriginal}', '${claveInst}', ${Boolean(ev.esRepeticion)})" title="Eliminar">🗑️</button>
             </div>
         `;
         eventsContainer.appendChild(card);
@@ -290,7 +728,113 @@ function escaparHTML(texto = '') {
         .replace(/'/g, '&#039;');
 }
 
-// 6. Crear y eliminar eventos
+function configurarCampoFechaTodoElDia(esTodoElDia, valorPrevioIso = null) {
+    if (esTodoElDia) {
+        eventDateLabel.textContent = 'Fecha (todo el día) *';
+        eventDateInput.type = 'date';
+        if (valorPrevioIso) {
+            eventDateInput.value = formatearClaveFecha(new Date(valorPrevioIso));
+        } else if (!eventDateInput.value) {
+            eventDateInput.value = formatearClaveFecha(new Date());
+        } else if (eventDateInput.value.includes('T')) {
+            eventDateInput.value = eventDateInput.value.slice(0, 10);
+        }
+    } else {
+        eventDateLabel.textContent = 'Fecha y Hora *';
+        eventDateInput.type = 'datetime-local';
+        if (valorPrevioIso) {
+            eventDateInput.value = isoParaInputLocal(valorPrevioIso);
+        } else if (eventDateInput.value && !eventDateInput.value.includes('T')) {
+            eventDateInput.value = `${eventDateInput.value}T09:00`;
+        }
+    }
+}
+
+function isoParaInputLocal(isoString) {
+    const fecha = new Date(isoString);
+    const offsetMs = fecha.getTimezoneOffset() * 60000;
+    const local = new Date(fecha.getTime() - offsetMs);
+    return local.toISOString().slice(0, 16);
+}
+
+window.prepararEdicionEvento = function(idOriginal, claveInstancia = null) {
+    const ev = eventos.find(item => item.$id === idOriginal);
+    if (!ev) return;
+
+    eventoEditandoId = ev.$id;
+    document.getElementById('modal-event-title').textContent = 'Editar Evento';
+    document.getElementById('event-title').value = ev.titulo || '';
+    document.getElementById('event-desc').value = ev.descripcion || '';
+    eventRepeatSelect.value = ev.repeticion || 'ninguna';
+    eventCategorySelect.value = ev.categoria || 'general';
+
+    const esTodoElDia = Boolean(ev.todo_el_dia);
+    eventAllDayCheckbox.checked = esTodoElDia;
+
+    if (esTodoElDia) {
+        configurarCampoFechaTodoElDia(true);
+        eventDateInput.value = claveInstancia || ev.fecha_dia || formatearClaveFecha(new Date(ev.fecha_hora));
+    } else {
+        configurarCampoFechaTodoElDia(false);
+        if (claveInstancia && (ev.repeticion || 'ninguna') !== 'ninguna') {
+            const base = new Date(ev.fecha_hora);
+            const [y, m, d] = claveInstancia.split('-').map(Number);
+            const fechaInst = new Date(y, m - 1, d, base.getHours(), base.getMinutes());
+            eventDateInput.value = isoParaInputLocal(fechaInst.toISOString());
+        } else {
+            eventDateInput.value = isoParaInputLocal(ev.fecha_hora);
+        }
+    }
+
+    abrirModal('modal-event');
+};
+
+function resetearModalEvento() {
+    eventoEditandoId = null;
+    document.getElementById('modal-event-title').textContent = 'Nuevo Evento';
+    document.getElementById('form-event').reset();
+    eventAllDayCheckbox.checked = false;
+    eventRepeatSelect.value = 'ninguna';
+    eventCategorySelect.value = 'general';
+    configurarCampoFechaTodoElDia(false);
+}
+
+window.reagendarEvento = function(idOriginal, claveInstancia = null) {
+    const ev = eventos.find(item => item.$id === idOriginal);
+    if (!ev) return;
+
+    eventoEditandoId = null;
+    document.getElementById('modal-event-title').textContent = 'Reagendar Evento';
+    document.getElementById('event-title').value = ev.titulo || '';
+    document.getElementById('event-desc').value = ev.descripcion || '';
+    eventRepeatSelect.value = ev.repeticion || 'ninguna';
+    eventCategorySelect.value = ev.categoria || 'general';
+
+    const esTodoElDia = Boolean(ev.todo_el_dia);
+    eventAllDayCheckbox.checked = esTodoElDia;
+    configurarCampoFechaTodoElDia(esTodoElDia);
+
+    const ahora = new Date();
+    if (esTodoElDia) {
+        eventDateInput.value = formatearClaveFecha(ahora);
+    } else {
+        const horaOriginal = claveInstancia
+            ? new Date(ev.fecha_hora)
+            : new Date(ev.fecha_hora);
+        const sugerida = new Date(
+            ahora.getFullYear(),
+            ahora.getMonth(),
+            ahora.getDate(),
+            horaOriginal.getHours() || 9,
+            horaOriginal.getMinutes() || 0
+        );
+        eventDateInput.value = isoParaInputLocal(sugerida.toISOString());
+    }
+
+    abrirModal('modal-event');
+};
+
+// 7. Crear, editar y eliminar eventos
 document.getElementById('form-event').addEventListener('submit', async (e) => {
     e.preventDefault();
     if (!usuarioActual) {
@@ -299,42 +843,373 @@ document.getElementById('form-event').addEventListener('submit', async (e) => {
     }
 
     const titulo = document.getElementById('event-title').value.trim();
-    const fechaInput = document.getElementById('event-datetime').value;
+    const fechaValor = eventDateInput.value;
     const descripcion = document.getElementById('event-desc').value.trim();
+    const todoElDia = eventAllDayCheckbox.checked;
+    const repeticion = eventRepeatSelect.value || 'ninguna';
 
-    if (!titulo || !fechaInput) return;
+    if (!titulo || !fechaValor) return;
 
-    const nuevoEvento = {
+    let fechaHoraIso;
+    let fechaDiaStr;
+
+    if (todoElDia) {
+        const [y, m, d] = fechaValor.split('-').map(Number);
+        const fechaLocal = new Date(y, m - 1, d, 0, 0, 0, 0);
+        fechaHoraIso = fechaLocal.toISOString();
+        fechaDiaStr = `${y}-${String(m).padStart(2, '0')}-${String(d).padStart(2, '0')}`;
+    } else {
+        const fechaLocal = new Date(fechaValor);
+        fechaHoraIso = fechaLocal.toISOString();
+        fechaDiaStr = formatearClaveFecha(fechaLocal);
+    }
+
+    const datosEvento = {
         titulo,
-        fecha_hora: new Date(fechaInput).toISOString(),
+        fecha_hora: fechaHoraIso,
+        fecha_dia: fechaDiaStr,
+        todo_el_dia: todoElDia,
+        repeticion,
+        categoria: eventCategorySelect.value || 'general',
         descripcion
     };
 
     try {
-        const docRef = await addDoc(collection(db, 'usuarios', usuarioActual.uid, 'eventos'), nuevoEvento);
-        eventos.push({ $id: docRef.id, ...nuevoEvento });
+        if (eventoEditandoId) {
+            const docRef = doc(db, 'usuarios', usuarioActual.uid, 'eventos', eventoEditandoId);
+            const previo = eventos.find(item => item.$id === eventoEditandoId);
+            const payload = {
+                ...datosEvento,
+                fechas_excluidas: previo?.fechas_excluidas || []
+            };
+            await updateDoc(docRef, payload);
+
+            eventos = eventos.map(ev =>
+                ev.$id === eventoEditandoId ? { $id: eventoEditandoId, ...payload } : ev
+            );
+        } else {
+            const payload = { ...datosEvento, fechas_excluidas: [] };
+            const docRef = await addDoc(collection(db, 'usuarios', usuarioActual.uid, 'eventos'), payload);
+            eventos.push({ $id: docRef.id, ...payload });
+        }
+
+        resetearModalEvento();
         cerrarModal('modal-event');
-        e.target.reset();
         renderizarEventos();
+        await evaluarYEnviarNotificaciones();
+
+        if (!document.getElementById('modal-calendar').classList.contains('hidden')) {
+            await renderizarCalendario();
+        }
     } catch (err) {
-        console.error('Error al guardar evento:', err);
+        console.error('Error al guardar/editar evento:', err);
         alert('No se pudo guardar el evento.');
     }
 });
 
-window.eliminarEvento = async function(id) {
+window.eliminarEvento = async function(idOriginal, claveInstancia = null, esRepeticion = false) {
     if (!usuarioActual) return;
+    const ev = eventos.find(item => item.$id === idOriginal);
+    if (!ev) return;
+
     try {
-        await deleteDoc(doc(db, 'usuarios', usuarioActual.uid, 'eventos', id));
-        eventos = eventos.filter(ev => ev.$id !== id);
+        if ((ev.repeticion || 'ninguna') !== 'ninguna' && esRepeticion && claveInstancia) {
+            const soloEsta = confirm(
+                'Este evento se repite periódicamente.\n\nAceptar: eliminar solo esta ocurrencia.\nCancelar: eliminar toda la serie repetitiva.'
+            );
+
+            if (soloEsta) {
+                const nuevasExcluidas = Array.from(new Set([...(ev.fechas_excluidas || []), claveInstancia]));
+                await updateDoc(doc(db, 'usuarios', usuarioActual.uid, 'eventos', idOriginal), {
+                    fechas_excluidas: nuevasExcluidas
+                });
+                eventos = eventos.map(item =>
+                    item.$id === idOriginal ? { ...item, fechas_excluidas: nuevasExcluidas } : item
+                );
+                renderizarEventos();
+                if (!document.getElementById('modal-calendar').classList.contains('hidden')) {
+                    await renderizarCalendario();
+                }
+                return;
+            }
+        }
+
+        await deleteDoc(doc(db, 'usuarios', usuarioActual.uid, 'eventos', idOriginal));
+        eventos = eventos.filter(item => item.$id !== idOriginal);
         renderizarEventos();
+
+        if (!document.getElementById('modal-calendar').classList.contains('hidden')) {
+            await renderizarCalendario();
+        }
     } catch (err) {
         console.error('Error al eliminar evento:', err);
         alert('No se pudo eliminar el evento.');
     }
 };
 
-// 7. Configuración de Auto-borrado
+// 8. Calendario Mensual y Feriados (Argentina)
+function formatearClaveFecha(fechaObj) {
+    const y = fechaObj.getFullYear();
+    const m = String(fechaObj.getMonth() + 1).padStart(2, '0');
+    const d = String(fechaObj.getDate()).padStart(2, '0');
+    return `${y}-${m}-${d}`;
+}
+
+function inicializarSelectAniosCalendario() {
+    const selectYear = document.getElementById('cal-select-year');
+    if (!selectYear) return;
+    const anioActual = new Date().getFullYear();
+    selectYear.innerHTML = '';
+    for (let y = anioActual - 5; y <= anioActual + 10; y++) {
+        const opt = document.createElement('option');
+        opt.value = y;
+        opt.textContent = y;
+        selectYear.appendChild(opt);
+    }
+}
+
+function asegurarAnioEnSelect(anio) {
+    const selectYear = document.getElementById('cal-select-year');
+    if (![...selectYear.options].some(o => Number(o.value) === anio)) {
+        const opt = document.createElement('option');
+        opt.value = anio;
+        opt.textContent = anio;
+        selectYear.appendChild(opt);
+    }
+    selectYear.value = String(anio);
+}
+
+async function obtenerFeriadosAnio(anio) {
+    if (cacheFeriadosPorAnio[anio]) return cacheFeriadosPorAnio[anio];
+
+    const respaldoFijos = {
+        [`${anio}-01-01`]: 'Año Nuevo',
+        [`${anio}-03-24`]: 'Día Nacional de la Memoria por la Verdad y la Justicia',
+        [`${anio}-04-02`]: 'Día del Veterano y de los Caídos en la Guerra de Malvinas',
+        [`${anio}-05-01`]: 'Día del Trabajador',
+        [`${anio}-05-25`]: 'Día de la Revolución de Mayo',
+        [`${anio}-06-20`]: 'Paso a la Inmortalidad del Gral. Manuel Belgrano',
+        [`${anio}-07-09`]: 'Día de la Independencia',
+        [`${anio}-12-08`]: 'Inmaculada Concepción de María',
+        [`${anio}-12-25`]: 'Navidad'
+    };
+
+    try {
+        const resp = await fetch(`https://api.argentinadatos.com/v1/feriados/${anio}`);
+        if (!resp.ok) throw new Error('HTTP ' + resp.status);
+        const data = await resp.json();
+        const mapa = {};
+        data.forEach(item => {
+            if (item.fecha && item.nombre) {
+                mapa[item.fecha] = item.nombre;
+            }
+        });
+        cacheFeriadosPorAnio[anio] = Object.keys(mapa).length > 0 ? mapa : respaldoFijos;
+    } catch (err) {
+        console.warn(`No se pudieron cargar feriados online para ${anio}, usando respaldo:`, err);
+        cacheFeriadosPorAnio[anio] = respaldoFijos;
+    }
+
+    return cacheFeriadosPorAnio[anio];
+}
+
+async function renderizarCalendario() {
+    const grid = document.getElementById('calendar-grid');
+    const holidaysBox = document.getElementById('calendar-month-holidays');
+    const selectMonth = document.getElementById('cal-select-month');
+
+    selectMonth.value = String(calMes);
+    asegurarAnioEnSelect(calAnio);
+
+    const feriadosAnio = await obtenerFeriadosAnio(calAnio);
+
+    const inicioMesMs = new Date(calAnio, calMes, 1, 0, 0, 0, 0).getTime();
+    const finMesMs = new Date(calAnio, calMes + 1, 0, 23, 59, 59, 999).getTime();
+
+    const eventosPorDia = {};
+    eventos.forEach(ev => {
+        const ocurrencias = expandirEventoEnRango(ev, inicioMesMs, finMesMs);
+        ocurrencias.forEach(inst => {
+            const clave = inst.claveFechaInstancia;
+            if (!eventosPorDia[clave]) eventosPorDia[clave] = [];
+            eventosPorDia[clave].push(inst);
+        });
+    });
+
+    const hoyClave = formatearClaveFecha(new Date());
+    const primerDiaSemana = (new Date(calAnio, calMes, 1).getDay() + 6) % 7;
+    const diasEnMes = new Date(calAnio, calMes + 1, 0).getDate();
+
+    const prefijoMes = `${calAnio}-${String(calMes + 1).padStart(2, '0')}`;
+    if (!calFechaSeleccionada.startsWith(prefijoMes)) {
+        calFechaSeleccionada = hoyClave.startsWith(prefijoMes) ? hoyClave : `${prefijoMes}-01`;
+    }
+
+    grid.innerHTML = '';
+
+    for (let i = 0; i < primerDiaSemana; i++) {
+        const celdaVacia = document.createElement('div');
+        celdaVacia.className = 'cal-cell cal-empty';
+        grid.appendChild(celdaVacia);
+    }
+
+    const feriadosDelMes = [];
+
+    for (let dia = 1; dia <= diasEnMes; dia++) {
+        const clave = `${prefijoMes}-${String(dia).padStart(2, '0')}`;
+        const nombreFeriado = feriadosAnio[clave];
+        const evsDia = (eventosPorDia[clave] || []).sort((a, b) => {
+            if (a.todo_el_dia && !b.todo_el_dia) return -1;
+            if (!a.todo_el_dia && b.todo_el_dia) return 1;
+            return new Date(a.fecha_hora) - new Date(b.fecha_hora);
+        });
+
+        if (nombreFeriado) {
+            feriadosDelMes.push({ dia, nombre: nombreFeriado });
+        }
+
+        const celda = document.createElement('button');
+        celda.type = 'button';
+        celda.className = [
+            'cal-cell',
+            clave === hoyClave ? 'cal-today' : '',
+            nombreFeriado ? 'cal-holiday' : '',
+            clave === calFechaSeleccionada ? 'cal-selected' : ''
+        ].filter(Boolean).join(' ');
+
+        let badgesHTML = '';
+        if (nombreFeriado) {
+            badgesHTML += `<span class="cal-tag-holiday" title="${escaparHTML(nombreFeriado)}">🚩 ${escaparHTML(nombreFeriado)}</span>`;
+        }
+        if (evsDia.length > 0) {
+            const textoEv = evsDia.length === 1
+                ? evsDia[0].titulo
+                : `${evsDia.length} eventos`;
+            badgesHTML += `<span class="cal-tag-event">• ${escaparHTML(textoEv)}</span>`;
+        }
+
+        celda.innerHTML = `
+            <div class="cal-day-top">
+                <span class="cal-day-num">${dia}</span>
+            </div>
+            <div class="cal-badges">${badgesHTML}</div>
+        `;
+
+        celda.addEventListener('click', () => {
+            calFechaSeleccionada = clave;
+            renderizarCalendario();
+        });
+
+        grid.appendChild(celda);
+    }
+
+    if (feriadosDelMes.length === 0) {
+        holidaysBox.innerHTML = `<strong>Feriados del mes:</strong> No hay feriados nacionales registrados en este mes.`;
+    } else {
+        const listaStr = feriadosDelMes
+            .map(f => `<strong>${f.dia}:</strong> ${escaparHTML(f.nombre)}`)
+            .join(' • ');
+        holidaysBox.innerHTML = `🚩 <strong>Feriados del mes:</strong> ${listaStr}`;
+    }
+
+    renderizarDetalleDiaCalendario(calFechaSeleccionada, feriadosAnio, eventosPorDia);
+}
+
+function renderizarDetalleDiaCalendario(claveFecha, feriadosAnio, eventosPorDia) {
+    const detailBox = document.getElementById('calendar-day-detail');
+    const [anioStr, mesStr, diaStr] = claveFecha.split('-');
+    const fechaObj = new Date(Number(anioStr), Number(mesStr) - 1, Number(diaStr));
+    const fechaLegible = fechaObj.toLocaleDateString('es-AR', {
+        weekday: 'long', day: 'numeric', month: 'long', year: 'numeric'
+    });
+
+    const feriado = feriadosAnio[claveFecha];
+    const evsDia = (eventosPorDia[claveFecha] || []).sort((a, b) => {
+        if (a.todo_el_dia && !b.todo_el_dia) return -1;
+        if (!a.todo_el_dia && b.todo_el_dia) return 1;
+        return new Date(a.fecha_hora) - new Date(b.fecha_hora);
+    });
+
+    let contenido = `
+        <div class="cal-detail-header">
+            <strong style="text-transform: capitalize;">📌 ${fechaLegible}</strong>
+            <button type="button" class="btn-primary btn-sm" onclick="agendarEnFechaCalendario('${claveFecha}')">
+                + Agendar en este día
+            </button>
+        </div>
+    `;
+
+    if (feriado) {
+        contenido += `<p style="color: var(--danger); font-size: 0.86rem; font-weight: 600; margin-bottom: 0.5rem;">🚩 Feriado: ${escaparHTML(feriado)}</p>`;
+    }
+
+    if (evsDia.length === 0) {
+        contenido += `<p class="text-muted" style="font-size: 0.85rem;">No tenés eventos agendados para este día.</p>`;
+    } else {
+        contenido += `<div class="cal-detail-list">`;
+        evsDia.forEach(ev => {
+            const horarioLabel = ev.todo_el_dia
+                ? '☀️ Todo el día'
+                : `${new Date(ev.fecha_hora).toLocaleTimeString('es-AR', { hour: '2-digit', minute: '2-digit' })} hs`;
+            const idOriginal = ev.eventoIdOriginal || ev.$id;
+            const infoCat = obtenerInfoCategoria(ev.categoria || 'general');
+
+            contenido += `
+                <div class="cal-detail-item">
+                    <div>
+                        <strong>${horarioLabel}</strong> — ${escaparHTML(ev.titulo)}
+                        <span class="event-badge event-badge-cat ${infoCat.clase}" style="margin-left: 0.35rem;">${infoCat.etiqueta}</span>
+                        ${ev.descripcion ? `<div class="text-muted" style="font-size: 0.8rem;">${escaparHTML(ev.descripcion)}</div>` : ''}
+                    </div>
+                    <button type="button" class="btn-secondary btn-sm" onclick="prepararEdicionEvento('${idOriginal}', '${claveFecha}')">Editar</button>
+                </div>
+            `;
+        });
+        contenido += `</div>`;
+    }
+
+    detailBox.innerHTML = contenido;
+}
+
+window.agendarEnFechaCalendario = function(claveFecha) {
+    resetearModalEvento();
+    eventDateInput.value = eventAllDayCheckbox.checked ? claveFecha : `${claveFecha}T09:00`;
+    abrirModal('modal-event');
+};
+
+window.duplicarEvento = function(idOriginal, claveInstancia = null) {
+    const ev = eventos.find(item => item.$id === idOriginal);
+    if (!ev) return;
+
+    eventoEditandoId = null;
+    document.getElementById('modal-event-title').textContent = 'Duplicar Evento';
+    document.getElementById('event-title').value = ev.titulo || '';
+    document.getElementById('event-desc').value = ev.descripcion || '';
+    eventRepeatSelect.value = ev.repeticion || 'ninguna';
+    eventCategorySelect.value = ev.categoria || 'general';
+
+    const esTodoElDia = Boolean(ev.todo_el_dia);
+    eventAllDayCheckbox.checked = esTodoElDia;
+
+    if (esTodoElDia) {
+        configurarCampoFechaTodoElDia(true);
+        eventDateInput.value = claveInstancia || ev.fecha_dia || formatearClaveFecha(new Date(ev.fecha_hora));
+    } else {
+        configurarCampoFechaTodoElDia(false);
+        if (claveInstancia) {
+            const base = new Date(ev.fecha_hora);
+            const [y, m, d] = claveInstancia.split('-').map(Number);
+            const fechaInst = new Date(y, m - 1, d, base.getHours(), base.getMinutes());
+            eventDateInput.value = isoParaInputLocal(fechaInst.toISOString());
+        } else {
+            eventDateInput.value = isoParaInputLocal(ev.fecha_hora);
+        }
+    }
+
+    abrirModal('modal-event');
+};
+
+// 9. Configuración de Auto-borrado
 document.getElementById('form-settings').addEventListener('submit', async (e) => {
     e.preventDefault();
     configUsuario.frecuencia_borrado = document.getElementById('cleanup-freq').value;
@@ -374,7 +1249,331 @@ function actualizarBannerConfig() {
     cleanupStatus.innerHTML = `Limpieza automática del historial: <strong>${textos[configUsuario.frecuencia_borrado]}</strong>`;
 }
 
-// 8. Utilidades de UI, Menú Móvil, Modales y Tema
+// 10. Notificaciones: Eventos cercanos (5d, 48h, 24h, 12h), Feriados y Recordatorio diario
+function cargarPreferenciasNotifLocal() {
+    try {
+        const raw = localStorage.getItem(NOTIF_PREFS_LOCAL_KEY);
+        if (raw) {
+            const parsed = JSON.parse(raw);
+            configUsuario.notificaciones = {
+                ...configUsuario.notificaciones,
+                ...parsed
+            };
+        }
+    } catch (err) {
+        console.warn('No se pudieron leer preferencias locales de notificación:', err);
+    }
+}
+
+function guardarPreferenciasNotifLocal(prefs) {
+    try {
+        localStorage.setItem(NOTIF_PREFS_LOCAL_KEY, JSON.stringify(prefs));
+    } catch (err) {
+        console.warn('No se pudieron guardar preferencias locales de notificación:', err);
+    }
+}
+
+function sincronizarFormularioNotificaciones() {
+    const prefs = configUsuario.notificaciones || {};
+    notifCercanosCheckbox.checked = prefs.eventos_cercanos !== false;
+    notifFeriadosCheckbox.checked = prefs.feriados !== false;
+    notifDiarioCheckbox.checked = prefs.recordatorio_diario !== false;
+    notifDiarioHoraInput.value = prefs.hora_diario || '09:00';
+    actualizarEstadoPermisoNotif();
+}
+
+function actualizarEstadoPermisoNotif() {
+    if (!('Notification' in window)) {
+        notifPermissionBadge.textContent = 'Permiso: No soportado';
+        notifPermissionBadge.className = 'notif-status-pill denied';
+        return;
+    }
+
+    const perm = Notification.permission;
+    if (perm === 'granted') {
+        notifPermissionBadge.textContent = 'Permiso: Activado';
+        notifPermissionBadge.className = 'notif-status-pill granted';
+    } else if (perm === 'denied') {
+        notifPermissionBadge.textContent = 'Permiso: Bloqueado en navegador';
+        notifPermissionBadge.className = 'notif-status-pill denied';
+    } else {
+        notifPermissionBadge.textContent = 'Permiso: Pendiente';
+        notifPermissionBadge.className = 'notif-status-pill';
+    }
+}
+
+async function solicitarPermisoNotificaciones() {
+    if (!('Notification' in window)) {
+        alert('Este navegador no soporta notificaciones del sistema.');
+        actualizarEstadoPermisoNotif();
+        return 'denied';
+    }
+
+    if (Notification.permission === 'granted') {
+        actualizarEstadoPermisoNotif();
+        return 'granted';
+    }
+
+    const resultado = await Notification.requestPermission();
+    actualizarEstadoPermisoNotif();
+    return resultado;
+}
+
+function obtenerRegistroNotificacionesEnviadas() {
+    try {
+        return JSON.parse(localStorage.getItem(NOTIF_STORAGE_KEY) || '{}');
+    } catch {
+        return {};
+    }
+}
+
+function marcarNotificacionEnviada(claveUnica) {
+    const registro = obtenerRegistroNotificacionesEnviadas();
+    registro[claveUnica] = Date.now();
+
+    // Limpiar entradas de más de 45 días para mantener liviano el storage
+    const limiteMs = 45 * 24 * 60 * 60 * 1000;
+    const ahora = Date.now();
+    Object.keys(registro).forEach(k => {
+        if (ahora - registro[k] > limiteMs) {
+            delete registro[k];
+        }
+    });
+
+    try {
+        localStorage.setItem(NOTIF_STORAGE_KEY, JSON.stringify(registro));
+    } catch (err) {
+        console.warn('No se pudo guardar historial de notificaciones enviadas:', err);
+    }
+}
+
+function yaFueEnviada(claveUnica) {
+    const registro = obtenerRegistroNotificacionesEnviadas();
+    return Boolean(registro[claveUnica]);
+}
+
+async function dispararNotificacionSistema(titulo, cuerpo, tag) {
+    if (!('Notification' in window) || Notification.permission !== 'granted') {
+        return false;
+    }
+
+    try {
+        if ('serviceWorker' in navigator) {
+            const reg = await navigator.serviceWorker.getRegistration();
+            if (reg && typeof reg.showNotification === 'function') {
+                await reg.showNotification(titulo, {
+                    body: cuerpo,
+                    icon: 'Logo-Agenda.png',
+                    badge: 'Logo-Agenda.png',
+                    tag
+                });
+                return true;
+            }
+        }
+    } catch (err) {
+        console.warn('Fallo showNotification vía SW, usando Notification directa:', err);
+    }
+
+    new Notification(titulo, {
+        body: cuerpo,
+        icon: 'Logo-Agenda.png',
+        tag
+    });
+    return true;
+}
+
+function iniciarMotorNotificaciones() {
+    if (intervaloNotificaciones) clearInterval(intervaloNotificaciones);
+    evaluarYEnviarNotificaciones();
+    intervaloNotificaciones = setInterval(() => {
+        evaluarYEnviarNotificaciones();
+    }, 60 * 1000);
+}
+
+async function evaluarYEnviarNotificaciones() {
+    const prefs = configUsuario.notificaciones || {};
+    if (!('Notification' in window) || Notification.permission !== 'granted') {
+        return;
+    }
+
+    const ahora = new Date();
+    const ahoraMs = ahora.getTime();
+    const hoyClave = formatearClaveFecha(ahora);
+
+    // A) Eventos cercanos: 5 días, 48hs, 24hs y 12hs antes
+    if (prefs.eventos_cercanos !== false && eventos.length > 0) {
+        const rangoInicio = ahoraMs - 24 * 60 * 60 * 1000;
+        const rangoFin = ahoraMs + 6 * 24 * 60 * 60 * 1000;
+
+        for (const ev of eventos) {
+            const instancias = expandirEventoEnRango(ev, rangoInicio, rangoFin);
+            for (const inst of instancias) {
+                const objetivoMs = obtenerTimestampObjetivoNotificacion(inst);
+                const diferenciaMs = objetivoMs - ahoraMs;
+
+                if (diferenciaMs <= 0) continue;
+
+                for (const hito of HITOS_EVENTO_CERCANO) {
+                    if (diferenciaMs <= hito.msAntes) {
+                        const claveNotif = `ev_${inst.eventoIdOriginal || inst.$id}_${inst.claveFechaInstancia}_${hito.id}`;
+                        if (!yaFueEnviada(claveNotif)) {
+                            const fechaStr = obtenerFechaLocalDeEvento(inst).toLocaleDateString('es-AR', {
+                                weekday: 'short', day: '2-digit', month: 'short'
+                            });
+                            const horaStr = inst.todo_el_dia
+                                ? 'Todo el día'
+                                : `${new Date(inst.fecha_hora).toLocaleTimeString('es-AR', { hour: '2-digit', minute: '2-digit' })} hs`;
+
+                            await dispararNotificacionSistema(
+                                `⏰ Evento en ${hito.etiqueta}: ${inst.titulo}`,
+                                `${fechaStr} • ${horaStr}${inst.descripcion ? ` — ${inst.descripcion}` : ''}`,
+                                claveNotif
+                            );
+                            marcarNotificacionEnviada(claveNotif);
+                        }
+                    }
+                }
+            }
+        }
+    }
+
+    // B) Feriados (feriado de hoy o próximo en 24h)
+    if (prefs.feriados !== false) {
+        const feriadosHoyAnio = await obtenerFeriadosAnio(ahora.getFullYear());
+        const manana = new Date(ahoraMs + 24 * 60 * 60 * 1000);
+        const feriadosMananaAnio = manana.getFullYear() === ahora.getFullYear()
+            ? feriadosHoyAnio
+            : await obtenerFeriadosAnio(manana.getFullYear());
+        const mananaClave = formatearClaveFecha(manana);
+
+        if (feriadosHoyAnio[hoyClave]) {
+            const claveFeriadoHoy = `feriado_hoy_${hoyClave}`;
+            if (!yaFueEnviada(claveFeriadoHoy)) {
+                await dispararNotificacionSistema(
+                    `🚩 Feriado hoy: ${feriadosHoyAnio[hoyClave]}`,
+                    `Hoy ${ahora.toLocaleDateString('es-AR', { day: '2-digit', month: 'long' })} es feriado nacional.`,
+                    claveFeriadoHoy
+                );
+                marcarNotificacionEnviada(claveFeriadoHoy);
+            }
+        }
+
+        if (feriadosMananaAnio[mananaClave]) {
+            const claveFeriadoManana = `feriado_manana_${mananaClave}`;
+            if (!yaFueEnviada(claveFeriadoManana)) {
+                await dispararNotificacionSistema(
+                    `🚩 Feriado mañana: ${feriadosMananaAnio[mananaClave]}`,
+                    `Mañana ${manana.toLocaleDateString('es-AR', { day: '2-digit', month: 'long' })} es feriado nacional.`,
+                    claveFeriadoManana
+                );
+                marcarNotificacionEnviada(claveFeriadoManana);
+            }
+        }
+    }
+
+    // C) Recordatorio diario a la hora configurada
+    if (prefs.recordatorio_diario !== false) {
+        const [horaProgStr, minProgStr] = (prefs.hora_diario || '09:00').split(':');
+        const horaProg = Number(horaProgStr);
+        const minProg = Number(minProgStr);
+
+        const programadoHoy = new Date(
+            ahora.getFullYear(),
+            ahora.getMonth(),
+            ahora.getDate(),
+            horaProg,
+            minProg,
+            0,
+            0
+        ).getTime();
+
+        if (ahoraMs >= programadoHoy) {
+            const claveDiario = `diario_${hoyClave}`;
+            if (!yaFueEnviada(claveDiario)) {
+                const inicioHoy = new Date(ahora.getFullYear(), ahora.getMonth(), ahora.getDate(), 0, 0, 0, 0).getTime();
+                const finHoy = new Date(ahora.getFullYear(), ahora.getMonth(), ahora.getDate(), 23, 59, 59, 999).getTime();
+
+                const evsHoy = [];
+                eventos.forEach(ev => {
+                    expandirEventoEnRango(ev, inicioHoy, finHoy).forEach(inst => evsHoy.push(inst));
+                });
+
+                const feriadosAnio = await obtenerFeriadosAnio(ahora.getFullYear());
+                const feriadoHoy = feriadosAnio[hoyClave];
+
+                const partes = [];
+                if (feriadoHoy) partes.push(`Feriado: ${feriadoHoy}`);
+                if (evsHoy.length > 0) {
+                    const nombres = evsHoy.slice(0, 3).map(e => e.titulo).join(', ');
+                    const extra = evsHoy.length > 3 ? ` (+${evsHoy.length - 3} más)` : '';
+                    partes.push(`${evsHoy.length} evento(s): ${nombres}${extra}`);
+                } else {
+                    partes.push('No tenés eventos agendados hoy.');
+                }
+
+                await dispararNotificacionSistema(
+                    '☀️ Recordatorio diario de tu agenda',
+                    partes.join(' • '),
+                    claveDiario
+                );
+                marcarNotificacionEnviada(claveDiario);
+            }
+        }
+    }
+}
+
+document.getElementById('btn-request-notif-perm').addEventListener('click', async () => {
+    const estado = await solicitarPermisoNotificaciones();
+    if (estado === 'granted') {
+        await evaluarYEnviarNotificaciones();
+    } else if (estado === 'denied') {
+        alert('Las notificaciones están bloqueadas en el navegador. Habilitalas desde la configuración del sitio en Android/navegador.');
+    }
+});
+
+document.getElementById('btn-test-notif').addEventListener('click', async () => {
+    const estado = await solicitarPermisoNotificaciones();
+    if (estado !== 'granted') {
+        alert('Primero habilitá el permiso de notificaciones en el navegador.');
+        return;
+    }
+    await dispararNotificacionSistema(
+        '🔔 Notificaciones activas',
+        'Así verás los avisos de eventos cercanos (5d, 48h, 24h, 12h), feriados y recordatorio diario.',
+        'test_notif_agenda'
+    );
+});
+
+document.getElementById('form-notifications').addEventListener('submit', async (e) => {
+    e.preventDefault();
+
+    const nuevasPrefs = {
+        eventos_cercanos: notifCercanosCheckbox.checked,
+        feriados: notifFeriadosCheckbox.checked,
+        recordatorio_diario: notifDiarioCheckbox.checked,
+        hora_diario: notifDiarioHoraInput.value || '09:00'
+    };
+
+    configUsuario.notificaciones = nuevasPrefs;
+    guardarPreferenciasNotifLocal(nuevasPrefs);
+
+    if (usuarioActual) {
+        try {
+            await setDoc(doc(db, 'usuarios', usuarioActual.uid, 'config', 'preferencias'), configUsuario);
+        } catch (err) {
+            console.error('Error al guardar configuración de notificaciones:', err);
+        }
+    }
+
+    if (nuevasPrefs.eventos_cercanos || nuevasPrefs.feriados || nuevasPrefs.recordatorio_diario) {
+        await solicitarPermisoNotificaciones();
+        await evaluarYEnviarNotificaciones();
+    }
+
+    cerrarModal('modal-notifications');
+});
+
+// 11. Utilidades de UI, Menú Móvil, Modales y Tema
 function inicializarEventosUI() {
     const btnMenu = document.getElementById('btn-menu');
     const navActions = document.getElementById('nav-actions');
@@ -395,6 +1594,10 @@ function inicializarEventosUI() {
         }
     });
 
+    eventAllDayCheckbox.addEventListener('change', (e) => {
+        configurarCampoFechaTodoElDia(e.target.checked);
+    });
+
     document.querySelectorAll('.tab-btn').forEach(btn => {
         btn.addEventListener('click', () => {
             document.querySelectorAll('.tab-btn').forEach(b => b.classList.remove('active'));
@@ -404,7 +1607,88 @@ function inicializarEventosUI() {
         });
     });
 
+    // Búsqueda y filtro por período
+    searchInput.addEventListener('input', (e) => {
+        textoBusqueda = e.target.value;
+        renderizarEventos();
+    });
+
+    categoryFilter.addEventListener('change', (e) => {
+        filtroCategoria = e.target.value;
+        renderizarEventos();
+    });
+
+    dateFilter.addEventListener('change', (e) => {
+        filtroFecha = e.target.value;
+        renderizarEventos();
+    });
+
+    btnClearFilters.addEventListener('click', () => {
+        textoBusqueda = '';
+        filtroFecha = 'todos';
+        filtroCategoria = 'todas';
+        searchInput.value = '';
+        dateFilter.value = 'todos';
+        categoryFilter.value = 'todas';
+        renderizarEventos();
+    });
+
+    // Abrir calendario y navegación de meses/años
+    document.getElementById('btn-calendar').addEventListener('click', async () => {
+        const hoy = new Date();
+        calAnio = hoy.getFullYear();
+        calMes = hoy.getMonth();
+        calFechaSeleccionada = formatearClaveFecha(hoy);
+        abrirModal('modal-calendar');
+        if (navActions.classList.contains('open')) toggleMenu();
+        await renderizarCalendario();
+    });
+
+    document.getElementById('cal-prev-month').addEventListener('click', async () => {
+        calMes--;
+        if (calMes < 0) {
+            calMes = 11;
+            calAnio--;
+        }
+        await renderizarCalendario();
+    });
+
+    document.getElementById('cal-next-month').addEventListener('click', async () => {
+        calMes++;
+        if (calMes > 11) {
+            calMes = 0;
+            calAnio++;
+        }
+        await renderizarCalendario();
+    });
+
+    document.getElementById('cal-today').addEventListener('click', async () => {
+        const hoy = new Date();
+        calAnio = hoy.getFullYear();
+        calMes = hoy.getMonth();
+        calFechaSeleccionada = formatearClaveFecha(hoy);
+        await renderizarCalendario();
+    });
+
+    document.getElementById('cal-select-month').addEventListener('change', async (e) => {
+        calMes = Number(e.target.value);
+        await renderizarCalendario();
+    });
+
+    document.getElementById('cal-select-year').addEventListener('change', async (e) => {
+        calAnio = Number(e.target.value);
+        await renderizarCalendario();
+    });
+
+    // Abrir sección de Notificaciones desde la cabecera
+    document.getElementById('btn-notifications').addEventListener('click', () => {
+        sincronizarFormularioNotificaciones();
+        abrirModal('modal-notifications');
+        if (navActions.classList.contains('open')) toggleMenu();
+    });
+
     document.getElementById('btn-new-event').addEventListener('click', () => {
+        resetearModalEvento();
         abrirModal('modal-event');
     });
 
@@ -414,7 +1698,10 @@ function inicializarEventosUI() {
     });
 
     document.querySelectorAll('[data-close]').forEach(btn => {
-        btn.addEventListener('click', () => cerrarModal(btn.dataset.close));
+        btn.addEventListener('click', () => {
+            if (btn.dataset.close === 'modal-event') resetearModalEvento();
+            cerrarModal(btn.dataset.close);
+        });
     });
 
     document.getElementById('btn-theme').addEventListener('click', () => {
