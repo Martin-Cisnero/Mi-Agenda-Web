@@ -5,12 +5,16 @@
     <meta name="viewport" content="width=device-width, initial-scale=1.0">
     <title>Mi Agenda Personal</title>
     <link rel="stylesheet" href="styles.css">
+    <link rel="manifest" href="manifest.json">
+    <meta name="theme-color" content="#2563eb">
 </head>
 <body>
+    <!-- Capa para imagen de fondo personalizada -->
+    <div id="custom-bg-layer" class="custom-bg-layer hidden" aria-hidden="true"></div>
+
     <!-- Barra Superior -->
     <header class="navbar">
         <div class="nav-brand">
-            <!-- NOTA: Reemplazá 'logo.png' por el nombre del archivo de tu logo -->
             <img src="Logo-Agenda.png" alt="Logo Mi Agenda" class="nav-logo">
             <h1>Mi Agenda</h1>
         </div>
@@ -22,11 +26,12 @@
             <span></span>
         </button>
 
-        <!-- Contenedor de acciones (Se convierte en menú lateral en móviles) -->
+        <!-- Contenedor de acciones -->
         <nav id="nav-actions" class="nav-actions">
             <span id="user-greeting" class="badge-user">Hola, Usuario</span>
-            <button id="btn-theme" class="btn-icon" title="Cambiar tema">🌓</button>
-            <button id="btn-settings" class="btn-secondary">⚙️ Auto-borrado</button>
+            <button id="btn-theme" class="btn-icon" title="Cambiar tema claro/oscuro">🌓</button>
+            <button id="btn-calendar" class="btn-secondary">📆 Calendario</button>
+            <button id="btn-settings" class="btn-secondary">⚙️ Ajustes</button>
             <button id="btn-logout" class="btn-danger-outline">Salir</button>
         </nav>
     </header>
@@ -43,6 +48,38 @@
                 </button>
             </div>
             <button id="btn-new-event" class="btn-primary">+ Nuevo Evento</button>
+        </section>
+
+        <!-- Barra de búsqueda y filtros -->
+        <section class="filters-bar" aria-label="Buscar y filtrar eventos">
+            <div class="search-box">
+                <input
+                    type="search"
+                    id="search-input"
+                    placeholder="🔍 Buscar por título o descripción..."
+                    aria-label="Buscar eventos"
+                >
+            </div>
+            <div class="filter-controls">
+                <select id="date-filter" aria-label="Filtrar por fecha">
+                    <option value="todos">Todos los períodos</option>
+                    <option value="hoy">Hoy</option>
+                    <option value="semana">Próximos / últimos 7 días</option>
+                    <option value="mes">Este mes</option>
+                </select>
+                <select id="category-filter" aria-label="Filtrar por categoría">
+                    <option value="todas">Todas las categorías</option>
+                    <option value="general">General</option>
+                    <option value="trabajo">Trabajo</option>
+                    <option value="personal">Personal</option>
+                    <option value="salud">Salud</option>
+                    <option value="pagos">Pagos</option>
+                    <option value="cumpleanos">Cumpleaños</option>
+                </select>
+                <button type="button" id="btn-clear-filters" class="btn-secondary btn-sm hidden">
+                    Limpiar filtros
+                </button>
+            </div>
         </section>
 
         <!-- Aviso de configuración actual -->
@@ -66,12 +103,43 @@
             <form id="form-event">
                 <div class="form-group">
                     <label for="event-title">Título del evento *</label>
-                    <input type="text" id="event-title" placeholder="Ej: Turno dentista, Reunión..." required>
+                    <input type="text" id="event-title" placeholder="Ej: Turno dentista, Cumpleaños, Pago..." required>
                 </div>
+
+                <div class="form-group checkbox-group">
+                    <label class="checkbox-label" for="event-all-day">
+                        <input type="checkbox" id="event-all-day">
+                        <span>☀️ Todo el día (sin horario específico)</span>
+                    </label>
+                </div>
+
                 <div class="form-group">
-                    <label for="event-datetime">Fecha y Hora *</label>
+                    <label id="event-date-label" for="event-datetime">Fecha y Hora *</label>
                     <input type="datetime-local" id="event-datetime" required>
                 </div>
+
+                <div class="form-group">
+                    <label for="event-repeat">Repetir evento</label>
+                    <select id="event-repeat">
+                        <option value="ninguna" selected>No se repite</option>
+                        <option value="semanal">Cada semana (mismo día de la semana)</option>
+                        <option value="mensual">Cada mes (misma fecha del mes)</option>
+                        <option value="anual">Cada año (mismo día y mes)</option>
+                    </select>
+                </div>
+
+                <div class="form-group">
+                    <label for="event-category">Categoría</label>
+                    <select id="event-category">
+                        <option value="general" selected>General</option>
+                        <option value="trabajo">Trabajo</option>
+                        <option value="personal">Personal</option>
+                        <option value="salud">Salud</option>
+                        <option value="pagos">Pagos</option>
+                        <option value="cumpleanos">Cumpleaños</option>
+                    </select>
+                </div>
+
                 <div class="form-group">
                     <label for="event-desc">Notas / Descripción</label>
                     <textarea id="event-desc" rows="3" placeholder="Detalles adicionales (opcional)"></textarea>
@@ -84,60 +152,292 @@
         </div>
     </div>
 
-    <!-- MODAL: Configuración de Borrado Automático -->
+    <!-- MODAL UNIFICADO: Ajustes (Personalización, Notificaciones, Auto-borrado) -->
     <div id="modal-settings" class="modal hidden">
-        <div class="modal-content">
+        <div class="modal-content modal-settings-content">
             <div class="modal-header">
-                <h2>Configuración de Historial</h2>
+                <h2>⚙️ Ajustes</h2>
                 <button class="close-modal" data-close="modal-settings">&times;</button>
             </div>
-            <form id="form-settings">
-                <p class="text-muted">
-                    Elegí cada cuánto tiempo querés que se eliminen automáticamente los eventos ya pasados de tu historial:
-                </p>
-                <div class="form-group">
-                    <label for="cleanup-freq">Frecuencia de borrado</label>
-                    <select id="cleanup-freq">
-                        <option value="diario">Diario (cada 24 horas)</option>
-                        <option value="semanal">Semanal (cada 7 días)</option>
-                        <option value="mensual" selected>Mensual (cada 30 días)</option>
-                        <option value="trimestral">Trimestral (cada 90 días)</option>
-                        <option value="nunca">Nunca (conservar siempre)</option>
+
+            <div class="settings-accordion-list">
+                <!-- SECCIÓN 1: PERSONALIZACIÓN -->
+                <details class="settings-accordion" open>
+                    <summary class="settings-accordion-header">
+                        <span>🎨 Personalización</span>
+                        <span class="accordion-chevron">▾</span>
+                    </summary>
+                    <div class="settings-accordion-body">
+                        <div class="custom-grid-colors">
+                            <div class="custom-color-item">
+                                <label for="custom-bg-color">Color de fondo</label>
+                                <div class="color-picker-row">
+                                    <input type="color" id="custom-bg-color" value="#f4f6f9">
+                                    <button type="button" class="btn-secondary btn-sm" data-reset-color="bgColor" title="Restaurar fondo">↺</button>
+                                </div>
+                            </div>
+
+                            <div class="custom-color-item">
+                                <label for="custom-text-color">Color de letras</label>
+                                <div class="color-picker-row">
+                                    <input type="color" id="custom-text-color" value="#1e293b">
+                                    <button type="button" class="btn-secondary btn-sm" data-reset-color="textColor" title="Restaurar letras">↺</button>
+                                </div>
+                            </div>
+
+                            <div class="custom-color-item">
+                                <label for="custom-btn-color">Color de botones</label>
+                                <div class="color-picker-row">
+                                    <input type="color" id="custom-btn-color" value="#2563eb">
+                                    <button type="button" class="btn-secondary btn-sm" data-reset-color="btnColor" title="Restaurar botones">↺</button>
+                                </div>
+                            </div>
+                        </div>
+
+                        <div class="form-group">
+                            <label for="custom-font-family">Tipografía</label>
+                            <select id="custom-font-family">
+                                <option value="system">Predeterminada del sistema</option>
+                                <option value="modern">Moderna geométrica (Segoe / Roboto)</option>
+                                <option value="serif">Clásica editorial (Georgia / Serif)</option>
+                                <option value="mono">Monoespaciada (Consolas / Código)</option>
+                                <option value="rounded">Suave / Redondeada (Trebuchet / Verdana)</option>
+                            </select>
+                        </div>
+
+                        <div class="form-group">
+                            <div class="range-label-row">
+                                <label for="custom-card-radius">Redondeo de esquinas de tarjetas</label>
+                                <span id="custom-radius-value" class="range-badge">12 px</span>
+                            </div>
+                            <input type="range" id="custom-card-radius" min="0" max="28" step="2" value="12">
+                        </div>
+
+                        <div class="custom-bg-image-box">
+                            <div class="form-group" style="margin-bottom: 0.65rem;">
+                                <label>Imagen de fondo de la agenda</label>
+                                <div class="bg-image-actions">
+                                    <button type="button" id="btn-upload-bg-image" class="btn-secondary btn-sm">🖼️ Elegir imagen</button>
+                                    <button type="button" id="btn-remove-bg-image" class="btn-danger-outline btn-sm hidden">Quitar imagen</button>
+                                    <input type="file" id="input-bg-image" accept="image/*" class="hidden">
+                                </div>
+                                <span id="bg-image-status" class="notif-subtext">Ninguna imagen seleccionada.</span>
+                            </div>
+
+                            <div class="form-group" style="margin-bottom: 0;">
+                                <div class="range-label-row">
+                                    <label for="custom-bg-opacity">Opacidad de la imagen de fondo</label>
+                                    <span id="custom-opacity-value" class="range-badge">35%</span>
+                                </div>
+                                <input type="range" id="custom-bg-opacity" min="5" max="100" step="5" value="35">
+                            </div>
+                        </div>
+
+                        <div class="settings-section-footer">
+                            <button type="button" id="btn-reset-appearance" class="btn-secondary btn-sm">
+                                Restaurar apariencia por defecto
+                            </button>
+                            <button type="button" id="btn-save-appearance" class="btn-primary btn-sm">
+                                Guardar apariencia
+                            </button>
+                        </div>
+                    </div>
+                </details>
+
+                <!-- SECCIÓN 2: NOTIFICACIONES -->
+                <details class="settings-accordion">
+                    <summary class="settings-accordion-header">
+                        <span>🔔 Notificaciones</span>
+                        <span class="accordion-chevron">▾</span>
+                    </summary>
+                    <div class="settings-accordion-body">
+                        <form id="form-notifications">
+                            <div class="notif-permission-box">
+                                <span id="notif-permission-badge" class="notif-status-pill">Permiso: Pendiente</span>
+                                <button type="button" id="btn-request-notif-perm" class="btn-secondary btn-sm">
+                                    Habilitar en navegador
+                                </button>
+                            </div>
+
+                            <div class="notif-toggle-card">
+                                <label class="checkbox-label notif-main-label" for="notif-cercanos">
+                                    <input type="checkbox" id="notif-cercanos">
+                                    <div>
+                                        <strong>Eventos cercanos</strong>
+                                        <p class="notif-subtext">Avisos automáticos antes de cada evento:</p>
+                                    </div>
+                                </label>
+                                <ul class="notif-milestones">
+                                    <li>1.ª notificación: <strong>5 días antes</strong></li>
+                                    <li>2.ª notificación: <strong>48 horas antes</strong></li>
+                                    <li>3.ª notificación: <strong>24 horas antes</strong></li>
+                                    <li>4.ª notificación: <strong>12 horas antes</strong></li>
+                                </ul>
+                            </div>
+
+                            <div class="notif-toggle-card">
+                                <label class="checkbox-label notif-main-label" for="notif-feriados">
+                                    <input type="checkbox" id="notif-feriados">
+                                    <div>
+                                        <strong>Feriados</strong>
+                                        <p class="notif-subtext">Avisos de feriados nacionales del día y próximos.</p>
+                                    </div>
+                                </label>
+                            </div>
+
+                            <div class="notif-toggle-card">
+                                <label class="checkbox-label notif-main-label" for="notif-diario">
+                                    <input type="checkbox" id="notif-diario">
+                                    <div>
+                                        <strong>Recordatorio diario</strong>
+                                        <p class="notif-subtext">Resumen diario de tus eventos y feriados del día.</p>
+                                    </div>
+                                </label>
+                                <div class="form-group notif-time-row">
+                                    <label for="notif-diario-hora">Hora del recordatorio diario</label>
+                                    <input type="time" id="notif-diario-hora" value="09:00">
+                                </div>
+                            </div>
+
+                            <div class="settings-section-footer notif-footer-split">
+                                <button type="button" id="btn-test-notif" class="btn-secondary btn-sm">Probar aviso</button>
+                                <button type="submit" class="btn-primary btn-sm">Guardar notificaciones</button>
+                            </div>
+                        </form>
+                    </div>
+                </details>
+
+                <!-- SECCIÓN 3: AUTOBORRADO Y RESPALDO -->
+                <details class="settings-accordion">
+                    <summary class="settings-accordion-header">
+                        <span>🗄️ Auto-borrado y Respaldo</span>
+                        <span class="accordion-chevron">▾</span>
+                    </summary>
+                    <div class="settings-accordion-body">
+                        <form id="form-settings">
+                            <p class="text-muted" style="font-size: 0.85rem; margin-bottom: 0.75rem;">
+                                Elegí cada cuánto tiempo querés que se eliminen automáticamente los eventos ya pasados de tu historial:
+                            </p>
+                            <div class="form-group">
+                                <label for="cleanup-freq">Frecuencia de borrado</label>
+                                <select id="cleanup-freq">
+                                    <option value="diario">Diario (cada 24 horas)</option>
+                                    <option value="semanal">Semanal (cada 7 días)</option>
+                                    <option value="mensual" selected>Mensual (cada 30 días)</option>
+                                    <option value="trimestral">Trimestral (cada 90 días)</option>
+                                    <option value="nunca">Nunca (conservar siempre)</option>
+                                </select>
+                            </div>
+                            <div class="cleanup-manual-box">
+                                <span>¿Querés vaciar el historial ahora mismo?</span>
+                                <button type="button" id="btn-clean-now" class="btn-danger-outline btn-sm">Limpiar historial ahora</button>
+                            </div>
+                            <div class="backup-box">
+                                <div>
+                                    <strong>Copia de seguridad (JSON)</strong>
+                                    <p class="notif-subtext">Descargá o restaurá tus eventos en un archivo local.</p>
+                                </div>
+                                <div class="backup-actions">
+                                    <button type="button" id="btn-export-json" class="btn-secondary btn-sm">⬇️ Exportar</button>
+                                    <button type="button" id="btn-import-json" class="btn-secondary btn-sm">⬆️ Importar</button>
+                                    <input type="file" id="input-import-json" accept=".json,application/json" class="hidden">
+                                </div>
+                            </div>
+                            <div class="settings-section-footer">
+                                <button type="submit" class="btn-primary btn-sm">Guardar preferencia</button>
+                            </div>
+                        </form>
+                    </div>
+                </details>
+            </div>
+
+            <div class="modal-footer">
+                <button type="button" class="btn-secondary" data-close="modal-settings">Cerrar Ajustes</button>
+            </div>
+        </div>
+    </div>
+
+    <!-- MODAL: Calendario Mensual y Feriados -->
+    <div id="modal-calendar" class="modal hidden">
+        <div class="modal-content modal-calendar-content">
+            <div class="modal-header">
+                <h2>📆 Calendario Mensual</h2>
+                <button class="close-modal" data-close="modal-calendar">&times;</button>
+            </div>
+
+            <div class="calendar-toolbar">
+                <div class="calendar-nav-btns">
+                    <button type="button" id="cal-prev-month" class="btn-secondary btn-sm" title="Mes anterior">◀</button>
+                    <button type="button" id="cal-today" class="btn-secondary btn-sm">Hoy</button>
+                    <button type="button" id="cal-next-month" class="btn-secondary btn-sm" title="Mes siguiente">▶</button>
+                </div>
+
+                <div class="calendar-selectors">
+                    <select id="cal-select-month" aria-label="Seleccionar mes">
+                        <option value="0">Enero</option>
+                        <option value="1">Febrero</option>
+                        <option value="2">Marzo</option>
+                        <option value="3">Abril</option>
+                        <option value="4">Mayo</option>
+                        <option value="5">Junio</option>
+                        <option value="6">Julio</option>
+                        <option value="7">Agosto</option>
+                        <option value="8">Septiembre</option>
+                        <option value="9">Octubre</option>
+                        <option value="10">Noviembre</option>
+                        <option value="11">Diciembre</option>
                     </select>
+                    <select id="cal-select-year" aria-label="Seleccionar año"></select>
                 </div>
-                <div class="cleanup-manual-box">
-                    <span>¿Querés vaciar el historial ahora mismo?</span>
-                    <button type="button" id="btn-clean-now" class="btn-danger-outline btn-sm">Limpiar historial ahora</button>
+            </div>
+
+            <div class="calendar-legend">
+                <span><i class="legend-dot dot-today"></i> Hoy</span>
+                <span><i class="legend-dot dot-holiday"></i> Feriado</span>
+                <span><i class="legend-dot dot-event"></i> Con eventos</span>
+            </div>
+
+            <div class="calendar-weekdays">
+                <div>Lun</div>
+                <div>Mar</div>
+                <div>Mié</div>
+                <div>Jue</div>
+                <div>Vie</div>
+                <div>Sáb</div>
+                <div>Dom</div>
+            </div>
+
+            <div id="calendar-grid" class="calendar-grid"></div>
+
+            <!-- Lista de feriados del mes -->
+            <div id="calendar-month-holidays" class="calendar-holidays-box"></div>
+
+            <!-- Detalle del día seleccionado -->
+            <div id="calendar-day-detail" class="calendar-day-detail"></div>
+        </div>
+    </div>
+
+    <!-- Pantalla de login -->
+    <div id="auth-screen" class="modal">
+        <div class="modal-content" style="max-width: 380px;">
+            <h2 style="margin-bottom: 1rem;">Iniciar Sesión</h2>
+            <form id="form-login">
+                <div class="form-group">
+                    <label for="login-email">Email</label>
+                    <input type="email" id="login-email" required>
                 </div>
-                <div class="modal-footer">
-                    <button type="button" class="btn-secondary" data-close="modal-settings">Cerrar</button>
-                    <button type="submit" class="btn-primary">Guardar Preferencia</button>
+                <div class="form-group">
+                    <label for="login-pass">Contraseña</label>
+                    <input type="password" id="login-pass" required minlength="6">
+                </div>
+                <div class="modal-footer" style="justify-content: space-between;">
+                    <button type="button" id="btn-register" class="btn-secondary">Crear cuenta</button>
+                    <button type="submit" class="btn-primary">Entrar</button>
                 </div>
             </form>
         </div>
     </div>
 
-<!-- Al final del body, agregá una pantalla simple de login y cargá script.js como módulo -->
-<div id="auth-screen" class="modal">
-    <div class="modal-content" style="max-width: 380px;">
-        <h2 style="margin-bottom: 1rem;">Iniciar Sesión</h2>
-        <form id="form-login">
-            <div class="form-group">
-                <label for="login-email">Email</label>
-                <input type="email" id="login-email" required>
-            </div>
-            <div class="form-group">
-                <label for="login-pass">Contraseña</label>
-                <input type="password" id="login-pass" required minlength="6">
-            </div>
-            <div class="modal-footer" style="justify-content: space-between;">
-                <button type="button" id="btn-register" class="btn-secondary">Crear cuenta</button>
-                <button type="submit" class="btn-primary">Entrar</button>
-            </div>
-        </form>
-    </div>
-</div>
-
-<script type="module" src="script.js"></script>
+    <script type="module" src="script.js"></script>
 </body>
 </html>
