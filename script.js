@@ -92,6 +92,8 @@ let configUsuario = {
 };
 let tabActual = 'futuros'; // 'futuros' | 'historial'
 let eventoEditandoId = null;
+let claveOcurrenciaEditando = null;
+let editandoSoloOcurrencia = false;
 let textoBusqueda = '';
 let filtroFecha = 'todos'; // 'todos' | 'hoy' | 'semana' | 'mes'
 let filtroCategoria = 'todas'; // 'todas' | 'general' | 'trabajo' | 'personal' | 'salud' | 'pagos' | 'cumpleanos'
@@ -219,6 +221,9 @@ function inicializarAuth() {
             authScreen.classList.add('hidden');
             userGreeting.textContent = `Hola, ${user.email.split('@')[0]}`;
             await cargarDatosNube();
+            registrarTokenPushEnFirestore().catch(err =>
+                console.warn('No se pudo registrar token push al iniciar sesión:', err)
+            );
         } else {
             usuarioActual = null;
             eventos = [];
@@ -306,6 +311,12 @@ function traducirErrorAuth(code, fallbackMsg) {
 }
 
 // 3. Lectura desde Firestore
+async function guardarPreferenciasNube(parcial = {}) {
+    if (!usuarioActual) return;
+    const ref = doc(db, 'usuarios', usuarioActual.uid, 'config', 'preferencias');
+    await setDoc(ref, parcial, { merge: true });
+}
+
 async function cargarDatosNube() {
     if (!usuarioActual) return;
     const uid = usuarioActual.uid;
@@ -414,7 +425,7 @@ async function borrarHistorialNube() {
     }
 
     configUsuario.ultima_limpieza = new Date().toISOString();
-    await setDoc(doc(db, 'usuarios', uid, 'config', 'preferencias'), configUsuario);
+    await guardarPreferenciasNube({ ultima_limpieza: configUsuario.ultima_limpieza });
 }
 
 // Exportar / Importar respaldo en JSON
@@ -673,9 +684,9 @@ function expandirEventoEnRango(ev, rangoInicioMs, rangoFinMs) {
 
 function obtenerInstanciasParaTab(esFuturo, ahoraDate) {
     const ahoraMs = ahoraDate.getTime();
-    const unAnioMs = 365 * 24 * 60 * 60 * 1000;
-    const rangoInicio = esFuturo ? ahoraMs - 86400000 : ahoraMs - unAnioMs;
-    const rangoFin = esFuturo ? ahoraMs + unAnioMs : ahoraMs;
+    const diezAniosMs = 10 * 365.25 * 24 * 60 * 60 * 1000;
+    const rangoInicio = esFuturo ? ahoraMs - 86400000 : ahoraMs - diezAniosMs;
+    const rangoFin = esFuturo ? ahoraMs + diezAniosMs : ahoraMs;
 
     const todas = [];
     eventos.forEach(ev => {
@@ -924,11 +935,26 @@ window.prepararEdicionEvento = function(idOriginal, claveInstancia = null) {
     const ev = eventos.find(item => item.$id === idOriginal);
     if (!ev) return;
 
+    const esSerieRepetitiva = (ev.repeticion || 'ninguna') !== 'ninguna';
+    editandoSoloOcurrencia = false;
+    claveOcurrenciaEditando = claveInstancia || null;
+
+    if (esSerieRepetitiva && claveInstancia) {
+        const soloEsta = confirm(
+            'Este evento se repite periódicamente.\n\nAceptar: editar solo esta ocurrencia.\nCancelar: editar toda la serie repetitiva.'
+        );
+        if (soloEsta) {
+            editandoSoloOcurrencia = true;
+        }
+    }
+
     eventoEditandoId = ev.$id;
-    document.getElementById('modal-event-title').textContent = 'Editar Evento';
+    document.getElementById('modal-event-title').textContent = editandoSoloOcurrencia
+        ? 'Editar esta ocurrencia'
+        : 'Editar Evento';
     document.getElementById('event-title').value = ev.titulo || '';
     document.getElementById('event-desc').value = ev.descripcion || '';
-    eventRepeatSelect.value = ev.repeticion || 'ninguna';
+    eventRepeatSelect.value = editandoSoloOcurrencia ? 'ninguna' : (ev.repeticion || 'ninguna');
     eventCategorySelect.value = ev.categoria || 'general';
 
     const esTodoElDia = Boolean(ev.todo_el_dia);
@@ -939,7 +965,7 @@ window.prepararEdicionEvento = function(idOriginal, claveInstancia = null) {
         eventDateInput.value = claveInstancia || ev.fecha_dia || formatearClaveFecha(new Date(ev.fecha_hora));
     } else {
         configurarCampoFechaTodoElDia(false);
-        if (claveInstancia && (ev.repeticion || 'ninguna') !== 'ninguna') {
+        if (claveInstancia && esSerieRepetitiva) {
             const base = new Date(ev.fecha_hora);
             const [y, m, d] = claveInstancia.split('-').map(Number);
             const fechaInst = new Date(y, m - 1, d, base.getHours(), base.getMinutes());
@@ -954,6 +980,8 @@ window.prepararEdicionEvento = function(idOriginal, claveInstancia = null) {
 
 function resetearModalEvento() {
     eventoEditandoId = null;
+    claveOcurrenciaEditando = null;
+    editandoSoloOcurrencia = false;
     document.getElementById('modal-event-title').textContent = 'Nuevo Evento';
     document.getElementById('form-event').reset();
     eventAllDayCheckbox.checked = false;
@@ -1037,21 +1065,46 @@ document.getElementById('form-event').addEventListener('submit', async (e) => {
 
     try {
         if (eventoEditandoId) {
-            const docRef = doc(db, 'usuarios', usuarioActual.uid, 'eventos', eventoEditandoId);
             const previo = eventos.find(item => item.$id === eventoEditandoId);
-            const payload = {
-                ...datosEvento,
-                fechas_excluidas: previo?.fechas_excluidas || []
-            };
-            await updateDoc(docRef, payload);
 
-            eventos = eventos.map(ev =>
-                ev.$id === eventoEditandoId ? { $id: eventoEditandoId, ...payload } : ev
-            );
-        } else {
-            const payload = { ...datosEvento, fechas_excluidas: [] };
-            const docRef = await addDoc(collection(db, 'usuarios', usuarioActual.uid, 'eventos'), payload);
-            eventos.push({ $id: docRef.id, ...payload });
+            if (editandoSoloOcurrencia && claveOcurrenciaEditando && previo) {
+                // 1) Excluir la ocurrencia original en la serie
+                const nuevasExcluidas = Array.from(
+                    new Set([...(previo.fechas_excluidas || []), claveOcurrenciaEditando])
+                );
+                await updateDoc(
+                    doc(db, 'usuarios', usuarioActual.uid, 'eventos', eventoEditandoId),
+                    { fechas_excluidas: nuevasExcluidas }
+                );
+                eventos = eventos.map(ev =>
+                    ev.$id === eventoEditandoId
+                        ? { ...ev, fechas_excluidas: nuevasExcluidas }
+                        : ev
+                );
+
+                // 2) Crear un evento independiente con los nuevos datos
+                const payloadNueva = {
+                    ...datosEvento,
+                    repeticion: 'ninguna',
+                    fechas_excluidas: []
+                };
+                const nuevoRef = await addDoc(
+                    collection(db, 'usuarios', usuarioActual.uid, 'eventos'),
+                    payloadNueva
+                );
+                eventos.push({ $id: nuevoRef.id, ...payloadNueva });
+            } else {
+                const docRef = doc(db, 'usuarios', usuarioActual.uid, 'eventos', eventoEditandoId);
+                const payload = {
+                    ...datosEvento,
+                    fechas_excluidas: previo?.fechas_excluidas || []
+                };
+                await updateDoc(docRef, payload);
+
+                eventos = eventos.map(ev =>
+                    ev.$id === eventoEditandoId ? { $id: eventoEditandoId, ...payload } : ev
+                );
+            }
         }
 
         resetearModalEvento();
@@ -1377,7 +1430,7 @@ document.getElementById('form-settings').addEventListener('submit', async (e) =>
 
     if (usuarioActual) {
         try {
-            await setDoc(doc(db, 'usuarios', usuarioActual.uid, 'config', 'preferencias'), configUsuario);
+            await guardarPreferenciasNube({ frecuencia_borrado: configUsuario.frecuencia_borrado });
         } catch (err) {
             console.error('Error al guardar preferencia:', err);
         }
@@ -1685,6 +1738,9 @@ async function evaluarYEnviarNotificaciones() {
 document.getElementById('btn-request-notif-perm').addEventListener('click', async () => {
     const estado = await solicitarPermisoNotificaciones();
     if (estado === 'granted') {
+        await registrarTokenPushEnFirestore().catch(err =>
+            console.warn('No se pudo registrar token push:', err)
+        );
         await evaluarYEnviarNotificaciones();
     } else if (estado === 'denied') {
         alert('Las notificaciones están bloqueadas en el navegador. Habilitalas desde la configuración del sitio en Android/navegador.');
@@ -1719,14 +1775,19 @@ document.getElementById('form-notifications').addEventListener('submit', async (
 
     if (usuarioActual) {
         try {
-            await setDoc(doc(db, 'usuarios', usuarioActual.uid, 'config', 'preferencias'), configUsuario);
+            await guardarPreferenciasNube({ notificaciones: configUsuario.notificaciones });
         } catch (err) {
             console.error('Error al guardar configuración de notificaciones:', err);
         }
     }
 
     if (nuevasPrefs.eventos_cercanos || nuevasPrefs.feriados || nuevasPrefs.recordatorio_diario) {
-        await solicitarPermisoNotificaciones();
+        const perm = await solicitarPermisoNotificaciones();
+        if (perm === 'granted') {
+            await registrarTokenPushEnFirestore().catch(err =>
+                console.warn('No se pudo registrar token push:', err)
+            );
+        }
         await evaluarYEnviarNotificaciones();
     }
 
@@ -2061,7 +2122,7 @@ function inicializarEventosUI() {
             try {
                 const { bgImageDataUrl, ...aparienciaNube } = aparienciaUsuario;
                 configUsuario.apariencia = aparienciaNube;
-                await setDoc(doc(db, 'usuarios', usuarioActual.uid, 'config', 'preferencias'), configUsuario);
+                await guardarPreferenciasNube({ apariencia: aparienciaNube });
             } catch (err) {
                 console.error('Error al guardar apariencia en la nube:', err);
             }
@@ -2080,7 +2141,7 @@ function inicializarEventosUI() {
             try {
                 const { bgImageDataUrl, ...aparienciaNube } = aparienciaUsuario;
                 configUsuario.apariencia = aparienciaNube;
-                await setDoc(doc(db, 'usuarios', usuarioActual.uid, 'config', 'preferencias'), configUsuario);
+                await guardarPreferenciasNube({ apariencia: aparienciaNube });
             } catch (err) {
                 console.error('Error al restaurar apariencia en la nube:', err);
             }
